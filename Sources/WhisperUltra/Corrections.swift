@@ -1,0 +1,200 @@
+import AppKit
+import AVFoundation
+import WhisperUltraKit
+
+/// The history's correction boxes: keeping what was typed, learning from it, and playing the recordings.
+extension AppState {
+    // MARK: What you meant
+
+    /// Typed, not finished yet: written down after a short pause, learned from only when the box is left.
+    func draft(_ id: UUID, _ text: String) {
+        if drafts[id] == nil, let h = history.first(where: { $0.id == id }), text == h.meant ?? "" { return }     // put there by an edit, not typed
+        drafts[id] = text
+        fixed[id] = nil
+        draftSave?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.storeDrafts() }
+        draftSave = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
+    }
+    private func storeDrafts() {
+        var touched = false
+        for (id, text) in drafts {
+            guard let i = history.firstIndex(where: { $0.id == id }) else { continue }
+            let t = Self.clean(text)
+            if history[i].meant != t { history[i].meant = t; touched = true }
+        }
+        if touched { History.save(history) }
+    }
+    private static func clean(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+    func commitDrafts() { for id in Array(drafts.keys) { commit(id) } }
+    /// The box was left, or Return was pressed.
+    func commit(_ id: UUID) {
+        guard let text = drafts.removeValue(forKey: id), let i = history.firstIndex(where: { $0.id == id }) else { return }
+        let t = Self.clean(text)
+        history[i].meant = t; history[i].fromEdit = nil
+        // What an earlier version of this correction taught goes first; otherwise a slip of the finger would stay forever.
+        forget(id)
+        history[i].learned = t == nil ? [] : nil
+        History.save(history)
+        if t == nil {
+            let note = voiceNote(history[i])
+            voices.queue.async { [voices] in _ = voices.correct(note, meant: nil, full: nil) }
+            fixed[id] = "Correction removed."
+            countVoices()
+        } else { learn(id) }
+    }
+    private func voiceNote(_ h: HistoryItem) -> VoiceNote {
+        VoiceNote(id: h.id, date: h.date, seconds: h.seconds, text: h.heard ?? h.text, raw: [], language: settings.language, model: settings.model.rawValue)
+    }
+    private func forget(_ id: UUID) {
+        guard let i = history.firstIndex(where: { $0.id == id }), let l = history[i].learned, !l.isEmpty else { return }
+        var s = settings
+        Learning.remove(l, from: &s)
+        if s.dictionary != settings.dictionary { settings = s }
+        history[i].learned = []
+    }
+    func undoLearned(_ id: UUID) {
+        forget(id); History.save(history)
+        fixed[id] = "Saved. The dictionary is as it was before."
+    }
+    /// The text was changed in the app it was typed into. Only what was heard wrong counts, not what was merely reworded.
+    func edited(_ id: UUID, _ pasted: String, _ now: String) {
+        guard settings.autoLearn, drafts[id] == nil, let i = history.firstIndex(where: { $0.id == id }), history[i].meant == nil || history[i].fromEdit == true else { return }
+        let e = Learning.edit(pasted, now)
+        takeBack(e)
+        if e.meant == nil, e.words.isEmpty {
+            guard history[i].fromEdit == true else { return }
+            // Changed back again.
+            forget(id); history[i].meant = nil; history[i].fromEdit = nil; history[i].learned = []; History.save(history)
+            let note = voiceNote(history[i])
+            voices.queue.async { [voices] in _ = voices.correct(note, meant: nil, full: nil) }
+            fixed[id] = nil; countVoices()
+            return
+        }
+        forget(id)
+        history[i].meant = e.meant ?? history[i].text; history[i].fromEdit = true; history[i].learned = nil
+        fixed[id] = nil
+        History.save(history)
+        Log.write("dictionary: an edit in the text changed \(e.swaps.count) misheard and \(e.words.count) new word(s)")
+        learn(id, edit: e)
+    }
+    /// "Pamance" was put back to what was really said: a rule Whisper Ultra made by itself was wrong, so it goes.
+    private func takeBack(_ e: Learning.Edit) {
+        for s in e.swaps { for i in history.indices {
+            guard let l = history[i].learned?.first(where: { $0.term == s.heard && $0.aliases.contains { $0.caseInsensitiveCompare(s.meant) == .orderedSame } }) else { continue }
+            var copy = settings
+            Learning.remove([l], from: &copy)
+            if copy.dictionary != settings.dictionary { settings = copy }
+            history[i].learned?.removeAll { $0 == l }
+            History.save(history)
+            tell("“\(s.meant)” no longer becomes “\(s.heard)”.")
+            Log.write("dictionary: took back a rule after an edit")
+        } }
+    }
+    /// Saves the pair next to the recording and works out, in the background, what the dictionary can take from it.
+    func learn(_ id: UUID, edit: Learning.Edit? = nil) {
+        guard let h = history.first(where: { $0.id == id }), let meant = h.meant else { return }
+        let fallback = voiceNote(h), s = settings, store = voices
+        store.queue.async {
+            let known = store.note(id) ?? fallback, others = store.notes()
+            let lesson = Learning.lesson(known, meant: meant, others: others, settings: s, edit: edit)
+            let kept = store.correct(fallback, meant: meant, full: lesson.full.isEmpty ? meant : lesson.full) != nil
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.learned(id, meant, lesson, kept, edit: edit != nil) } }
+        }
+    }
+    private func learned(_ id: UUID, _ meant: String, _ lesson: Learning.Lesson, _ kept: Bool, edit: Bool) {
+        guard let i = history.firstIndex(where: { $0.id == id }), history[i].meant == meant, history[i].learned == nil else { return }
+        guard kept else { fixed[id] = "This could not be saved. Check that the Mac has free space."; return }
+        var got: [Learning.Learned] = [], full = false
+        if settings.autoLearn {
+            var s = settings
+            got = Learning.add(lesson.entries, to: &s)
+            full = !lesson.entries.isEmpty && got.isEmpty && s.dictionary.count >= 100
+            if !got.isEmpty { settings = s }
+        }
+        history[i].learned = got
+        History.save(history)
+        fixed[id] = got.isEmpty ? (full ? "Saved, but your dictionary is full, so nothing was added to it." : "Saved.") : "Saved. " + Self.describe(got)
+        if !got.isEmpty { Log.write("dictionary: learned \(got.count) from \(edit ? "an edit in the text" : "a correction in the history")") }
+        // He is looking at the other app, not at the history.
+        if edit, !got.isEmpty { tell(Self.describe(got) + " You can undo it in the history.") }
+        if edit, full { tell("Your dictionary is full, so the new word was not added.") }
+        countVoices()
+    }
+    static func describe(_ l: [Learning.Learned]) -> String {
+        l.map { $0.aliases.isEmpty ? "Learned “\($0.term)”." : "From now on “\($0.aliases.joined(separator: "”, “"))” becomes “\($0.term)”." }.joined(separator: " ")
+    }
+
+    // MARK: Recordings
+
+    var voiceSummary: String {
+        let u = voiceUsage
+        guard u.count > 0 || u.corrected > 0 else { return "Nothing saved yet. When it is full, the oldest ones go first. Ones you corrected always stay." }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(u.bytes), countStyle: .file)
+        let raw = u.raw > 0 ? " (\(u.raw) of them raw audio files)" : ""
+        return "\(u.count) saved\(raw), \(size), \(u.corrected) corrected. When it is full, the oldest ones go first. Ones you corrected always stay."
+    }
+    func countVoices() {
+        voices.usage { u in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.voiceUsage = u } } }
+    }
+    func togglePlay(_ id: UUID) {
+        if playing == id { stopPlaying(); return }
+        stopPlaying()
+        playing = id
+        voices.queue.async { [voices] in
+            var x = voices.sound(id) ?? []
+            Loudness.normalise(&x)              // a whisper is played at speaking loudness
+            let data = x.isEmpty ? nil : VoiceStore.wav(x), seconds = Double(x.count) / 16_000
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.play(id, data, seconds) } }
+        }
+    }
+    private func play(_ id: UUID, _ data: Data?, _ seconds: Double) {
+        guard playing == id else { return }
+        guard let data, let p = try? AVAudioPlayer(data: data), p.play() else {
+            playing = nil
+            Log.write("recordings: could not play one")
+            if data == nil, let i = history.firstIndex(where: { $0.id == id }) { history[i].voice = nil; History.save(history) }
+            fixed[id] = data == nil ? "This recording is no longer there." : "This recording could not be played."
+            return
+        }
+        player = p
+        let end = DispatchWorkItem { [weak self] in if self?.playing == id { self?.stopPlaying() } }
+        playerEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.2, execute: end)
+    }
+    func stopPlaying() {
+        playerEnd?.cancel(); playerEnd = nil
+        player?.stop(); player = nil
+        if playing != nil { playing = nil }
+    }
+
+    // MARK: Deleting
+
+    func delete(_ id: UUID) {
+        if playing == id { stopPlaying() }
+        drafts[id] = nil; fixed[id] = nil
+        history.removeAll { $0.id == id }
+        History.save(history)
+        voices.delete([id]); countVoices()
+        onChange?()
+    }
+    /// The sounds go, the texts in the history stay.
+    func deleteRecordings() {
+        stopPlaying()
+        for i in history.indices { history[i].voice = nil }
+        History.save(history)
+        voices.deleteAll(); countVoices()
+        Log.write("recordings: all deleted")
+        onChange?()
+    }
+    func clearHistory(recordings: Bool) {
+        if recordings { drafts = [:] } else { commitDrafts() }
+        stopPlaying(); fixed = [:]
+        history = []; History.save([])
+        if recordings { voices.deleteAll(); countVoices() }
+        onChange?()
+    }
+}

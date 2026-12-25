@@ -1,0 +1,220 @@
+import AppKit
+
+/// Follows dictated texts inside a text box while the person goes on writing before, after and inside them.
+/// It only compares two readings of the box; it knows nothing about keys or apps.
+public struct EditTrail: Sendable {
+    public struct Part: Sendable, Equatable {
+        public let id: UUID
+        public let pasted: String
+        public internal(set) var text: String           // how it reads now
+        var range: Range<Int>                           // in the box, in UTF-16 units
+        var open = false                                // its last word was taken away: what is typed there next belongs to it
+        var changedAt: Double, seenAt: Double
+        var calm: String                                // the last version that stood still, so never a half-typed word
+        var told: String                                // the last version that was handed over
+    }
+    /// Shorter than a pause between two words, longer than one between two letters.
+    static let calmAfter = 600.0
+    /// So long after the last change he is done with it.
+    static let doneAfter = 3500.0
+    public private(set) var parts: [Part] = []
+    private var now: [UInt16] = []
+    public init() {}
+
+    /// A text was just put into the box. False when it is not in there (yet).
+    public mutating func add(_ id: UUID, _ pasted: String, near: Int, in value: String, at t: Double) -> Bool {
+        let clean = pasted.trimmingCharacters(in: .whitespacesAndNewlines), want = Self.units(clean), box = Self.units(value)
+        guard !want.isEmpty, box.count <= 400_000, let r = Self.find(want, in: box, near: near) else { return false }
+        _ = read(value, at: t, sent: false)
+        // The new text is never part of an older one, even when it stands where a word was just taken out.
+        for i in parts.indices where parts[i].range.overlaps(r) || parts[i].range.upperBound == r.lowerBound {
+            parts[i].open = false
+            if parts[i].range.lowerBound < r.lowerBound { parts[i].range = parts[i].range.lowerBound..<min(parts[i].range.upperBound, r.lowerBound); parts[i].text = text(parts[i].range) }
+        }
+        now = box
+        parts.append(Part(id: id, pasted: clean, text: clean, range: r, changedAt: t, seenAt: t, calm: clean, told: clean))
+        if parts.count > 8 { parts.removeFirst() }
+        return true
+    }
+
+    /// Takes in how the box reads now. Gives back the texts that are finished: they stood still long enough, or they are gone
+    /// from the box (sent). `sent`: Return was pressed after the last letter was seen, so the last version is a whole one.
+    public mutating func read(_ value: String, at t: Double, sent: Bool) -> [Part] {
+        let box = Self.units(value)
+        var out: [Part] = []
+        if box != now {
+            var p = 0, s = 0
+            let short = min(now.count, box.count)
+            while p < short, now[p] == box[p] { p += 1 }
+            while s < short - p, now[now.count - 1 - s] == box[box.count - 1 - s] { s += 1 }
+            let cut = p..<(now.count - s), added = box.count - s - p
+            now = box
+            var stay: [Part] = []
+            for var part in parts {
+                let r = part.range, lost = max(0, min(r.upperBound, cut.upperBound) - max(r.lowerBound, cut.lowerBound))
+                // All of it went at once: sent. (An empty box may show a hint such as "Message", so a letter can seem to stay.)
+                if lost > 2, lost * 4 >= r.count * 3, lost > 6 || lost == r.count {
+                    if let last = part.final(sent: sent) { out.append(last) }
+                    continue
+                }
+                let a: Int, b: Int, inside = part.open && cut.isEmpty && cut.lowerBound == r.upperBound
+                if !inside, cut.upperBound <= r.lowerBound {                 // in front of it
+                    a = r.lowerBound - cut.count + added; b = r.upperBound - cut.count + added
+                } else if !inside, cut.lowerBound >= r.upperBound {          // behind it
+                    a = r.lowerBound; b = r.upperBound
+                } else {
+                    a = min(r.lowerBound, cut.lowerBound)
+                    b = cut.lowerBound + added + max(0, r.upperBound - cut.upperBound)
+                    if !cut.isEmpty, cut.upperBound >= r.upperBound { part.open = true }
+                }
+                part.range = max(0, a)..<min(box.count, max(a, b))
+                let new = text(part.range)
+                if new != part.text { part.text = new; part.changedAt = t }
+                stay.append(part)
+            }
+            parts = stay
+        }
+        for i in parts.indices {
+            parts[i].seenAt = t
+            if t - parts[i].changedAt >= Self.calmAfter { parts[i].calm = parts[i].text }
+            if t - parts[i].changedAt >= Self.doneAfter, parts[i].calm != parts[i].told { parts[i].told = parts[i].calm; out.append(parts[i]) }
+        }
+        return out
+    }
+    /// Nobody watches any longer: what stood still counts.
+    public mutating func end() -> [Part] {
+        defer { parts = []; now = [] }
+        return parts.compactMap { $0.final(sent: false) }
+    }
+    public var changedAt: Double { parts.map(\.changedAt).max() ?? 0 }
+
+    /// With the letters that touch it: "Pamance" + "s" typed right behind it is one word.
+    private func text(_ r: Range<Int>) -> String {
+        func letter(_ u: UInt16) -> Bool { UnicodeScalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true }
+        var a = r.lowerBound, b = min(r.upperBound, now.count)
+        if a < b {
+            while a > 0, letter(now[a]), letter(now[a - 1]), r.lowerBound - a < 40 { a -= 1 }
+            while b < now.count, letter(now[b - 1]), letter(now[b]), b - r.upperBound < 40 { b += 1 }
+        }
+        return a < b ? String(decoding: now[a..<b], as: UTF16.self).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+    /// Boxes in web pages turn spaces into fixed ones, and some straighten or curl quotes; one unit stays one unit.
+    private static func units(_ s: String) -> [UInt16] {
+        s.utf16.map { $0 == 0xA0 ? 32 : $0 == 0x2019 || $0 == 0x2018 ? 39 : $0 == 0x201C || $0 == 0x201D ? 34 : $0 }
+    }
+    private static func find(_ want: [UInt16], in box: [UInt16], near: Int) -> Range<Int>? {
+        guard want.count <= box.count else { return nil }
+        let last = box.count - want.count
+        func fits(_ at: Int) -> Bool { box[at] == want[0] && box[at..<(at + want.count)].elementsEqual(want) }
+        let from = min(max(0, near), last)
+        for d in 0...max(from, last - from) {
+            if from + d <= last, fits(from + d) { return (from + d)..<(from + d + want.count) }
+            if from - d >= 0, d > 0, fits(from - d) { return (from - d)..<(from - d + want.count) }
+        }
+        return nil
+    }
+}
+extension EditTrail.Part {
+    /// The last version worth looking at, once; nil when nothing changed since it was handed over.
+    fileprivate func final(sent: Bool) -> Self? {
+        var p = self
+        p.text = sent || seenAt - changedAt >= EditTrail.calmAfter ? text : calm
+        guard p.text != told else { return nil }
+        p.told = p.text
+        return p
+    }
+}
+
+extension Learning {
+    /// What an edit in another app says about the hearing: `meant` is the text with only the misheard words put right (what was
+    /// merely reworded stays as it was said), `words` are names that were never heard, `changes` the pairs behind it.
+    public struct Edit: Equatable, Sendable {
+        public var meant: String?, words: [String] = [], swaps: [Swap] = []
+        /// `known`: what was heard is a real word or name ("Marianna"), so it may have been said for real another time.
+        public struct Swap: Equatable, Sendable { public var heard: String, meant: String, known = false }
+    }
+    /// Call it on the main thread: it asks the Mac's spelling checker.
+    public static func edit(_ pasted: String, _ edited: String) -> Edit {
+        var out = Edit()
+        let tokens = pasted.split(whereSeparator: \.isWhitespace).map(String.init), at = tokens.indices.filter { !ContextPolish.tokenizeWords(tokens[$0]).isEmpty }
+        let a = ContextPolish.tokenizeWords(pasted), b = ContextPolish.tokenizeWords(edited)
+        guard !a.isEmpty, !b.isEmpty, a.count == at.count, a.count <= 600, b.count <= 1200 else { return out }
+        var found = changes(a, b)
+        // Hardly anything stayed: he wrote something else.
+        let gone = changes(a, b, whole: true).reduce(0) { $0 + $1.heard.count }
+        guard a.count < 3 || gone * 2 <= a.count + 1 else { return out }
+        // He took the last word away, typed it again and wrote on: only the part that sounds like it can stand for it.
+        for i in found.indices where !found[i].heard.isEmpty && found[i].meant.count > found[i].heard.count { found[i].meant = best(found[i].meant, for: found[i].heard) }
+        var words = tokens          // one entry per word of `pasted`; a replaced one can hold several, or be empty
+        for c in found.sorted(by: { $0.at > $1.at }) {
+            if misheard(c) {
+                let first = at[c.at], last = at[c.at + c.heard.count - 1]
+                let lead = String(tokens[first].prefix { !$0.isLetter && !$0.isNumber && $0 != "@" }), tail = String(tokens[last].reversed().prefix { ",.?!;:()[]{}<>\"'“”‘’".contains($0) }.reversed())
+                for i in first...last { words[i] = "" }
+                words[first] = lead + c.meant.joined(separator: " ") + tail
+                out.swaps.insert(.init(heard: c.heard.joined(separator: " "), meant: c.meant.joined(separator: " "), known: c.heard.allSatisfy(isKnown)), at: 0)
+            } else {
+                for (i, w) in c.meant.enumerated() where isNewName(w, startsSentence: c.at == 0 && i == 0) && !out.words.contains(w) { out.words.append(w) }
+            }
+        }
+        if !out.swaps.isEmpty { out.meant = layout(words, like: pasted) }
+        return out
+    }
+    /// A list stays a list: the line breaks of the text come back between its words.
+    private static func layout(_ words: [String], like pasted: String) -> String {
+        var gaps: [String] = [], gap = "", inWord = false
+        for c in pasted.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if c.isWhitespace { gap.append(c); inWord = false } else if !inWord { gaps.append(gap.contains(where: \.isNewline) ? gap : gaps.isEmpty ? "" : " "); gap = ""; inWord = true }
+        }
+        return zip(gaps, words).reduce("") { $1.1.isEmpty ? $0 : $0 + $1.0 + $1.1 }
+    }
+    /// The same swaps, made in what the model really heard. Nil when the words are not in there.
+    static func put(_ swaps: [Edit.Swap], into heard: String) -> String? {
+        var w = ContextPolish.tokenizeWords(heard)
+        for s in swaps {
+            let old = ContextPolish.tokenizeWords(s.heard).map(Polish.key)
+            guard !old.isEmpty, old.count <= w.count, let i = (0...(w.count - old.count)).last(where: { i in w[i..<(i + old.count)].map(Polish.key) == old }) else { return nil }
+            w.replaceSubrange(i..<(i + old.count), with: s.meant.split(separator: " ").map(String.init))
+        }
+        return w.joined(separator: " ")
+    }
+    private static func best(_ meant: [String], for heard: [String]) -> [String] {
+        let h = Array(Polish.key(heard.joined()))
+        var out = meant, low = 9.0
+        for n in 1...min(meant.count, heard.count + 2) { for at in 0...(meant.count - n) {
+            let part = Array(meant[at..<(at + n)]), m = Array(Polish.key(part.joined())), off = Double(Polish.distance(m, h)) / Double(max(1, max(m.count, h.count)))
+            if off < low { low = off; out = part }
+        } }
+        return out
+    }
+    private static func isKnown(_ w: String) -> Bool {
+        isOrdinary(w) || NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+    }
+    /// Did it hear this wrong, or did he only change his mind, his grammar, or slip on a key?
+    static func misheard(_ c: Change) -> Bool {
+        guard (1...4).contains(c.heard.count), (1...4).contains(c.meant.count) else { return false }
+        let h = c.heard.joined(separator: " "), m = c.meant.joined(separator: " "), kh = Polish.key(h), km = Polish.key(m)
+        guard !kh.isEmpty, !km.isEmpty, m.count <= 60 else { return false }
+        let special = m.contains { $0.isNumber || ".@".contains($0) }, name = m.contains(where: \.isUppercase)
+        if kh == km { return h != m && (name || special) && ContextPolish.looksLikeLearnWorthyTerm(m) }        // "pamance" → "Pamance"
+        // Another day, another number: that is a new plan.
+        if c.heard.contains(where: { Polish.isPlan($0) }), c.meant.contains(where: { Polish.isPlan($0) }) { return false }
+        let plainH = c.heard.allSatisfy(isOrdinary), plainM = c.meant.allSatisfy(isOrdinary)
+        if kh.hasPrefix(km), plainH || km.count < kh.count - 1 { return false }                                 // half of it deleted
+        if plainH, !plainM, !special, !name { return false }                                                   // a slip on a key
+        if plainH, plainM, !name {
+            if (c.heard + c.meant).contains(where: Polish.isFunctionWord) || sameStem(kh, km) { return false }   // grammar
+            let far = Double(Polish.distance(Array(kh), Array(km))) / Double(max(kh.count, km.count))
+            return far <= 0.5 || Polish.soundex(kh) == Polish.soundex(km)
+        }
+        return ContextPolish.isPlausibleMishearing(heard: h, fixed: m)
+    }
+    private static func sameStem(_ a: String, _ b: String) -> Bool {
+        let (s, l) = a.count < b.count ? (a, b) : (b, a), stem = s.hasSuffix("e") || s.hasSuffix("y") ? String(s.dropLast()) : s
+        return stem.count >= 2 && l.hasPrefix(stem) && ["s", "es", "ed", "d", "ing", "ies", "ied", "er", "ers", "ly", "e", "en", "n", "ning", "ting", "ping", "ped", "ted", "ned"].contains(String(l.dropFirst(stem.count)))
+    }
+    private static func isNewName(_ w: String, startsSentence: Bool) -> Bool {
+        guard (3...40).contains(w.count), !w.contains("/"), w.contains(where: \.isLetter), !isOrdinary(w), ContextPolish.looksLikeLearnWorthyTerm(w) else { return false }
+        return w.dropFirst().contains(where: \.isUppercase) || w.contains("@") || (w.first!.isUppercase && !startsSentence)
+    }
+}
