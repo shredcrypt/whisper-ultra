@@ -17,7 +17,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ## Models
 
-Not part of this repository. The app downloads the speech model you choose, and the two small voice models, from Hugging Face.
+Not part of this repository. The app downloads the speech model you choose, and the two small models that tell voices apart, from Hugging Face. The one for loud places comes from this repository's releases.
 
 | Model | Made by | Core ML version | Licence |
 |---|---|---|---|
@@ -28,5 +28,15 @@ Not part of this repository. The app downloads the speech model you choose, and 
 | WeSpeaker v2 (what a voice sounds like) | WeSpeaker, pyannote | FluidInference/speaker-diarization-coreml | CC-BY-4.0 |
 
 The Core ML versions are conversions of the originals by Fluid Inference. The app uses them unchanged.
+
+**The filter for loud places** (`voice-filter-1` in the releases) is VoxLock by Arbaz Siddiqui (https://github.com/arbazsiddiqui/voxlock, Apache-2.0), changed: trained further on songs, whispers and simulated laptop microphones, and converted to Core ML. Its part that recognises a speaker is the ECAPA-TDNN model VoxLock comes with. Trained with:
+
+| Recordings | Made by | Licence |
+|---|---|---|
+| LibriSpeech (speech, partly turned into whispers) | Vassil Panayotov, Guoguo Chen, Daniel Povey, Sanjeev Khudanpur | CC-BY-4.0 |
+| FMA-CC-BY-Text-to-Music (songs from the Free Music Archive, only CC-BY ones) | the artists named in the dataset, collected by Lucasgitguy-co | CC-BY-4.0 |
+| singing-voice-1k (singing) | LAION | CC-BY-4.0 |
+
+No recording of a user is in it.
 
 Whisper Ultra is an independent project. It is not made by or connected with OpenAI (and doesn't use their Whisper model), Cohere, NVIDIA, FluidInference, Wispr Flow, Handy or T3 Code.

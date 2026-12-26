@@ -5,7 +5,7 @@ import SwiftUI
 /// Checks of the parts that need the app itself. They use their own clipboard and draw into picture files: nothing on the screen.
 @MainActor enum AppChecks {
     static func run(_ args: [String]) {
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApplication.shared.setActivationPolicy(.prohibited); OverlayWindow.onScreen = false
         if args.contains("--check-paste") { paste() } else if args.contains("--check-history") { history() } else { pictures(URL(fileURLWithPath: args.last!)) }
     }
     private static func wait(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
@@ -146,6 +146,15 @@ import SwiftUI
             if kept { let n = app.voices.queue.sync { app.voices.note(h.id) }; expect(n?.text == "Good morning everybody." && n?.others == nil, "also next to the recording", "\(String(describing: n))") }
             app.delete(h.id); board.clearContents()
         }
+        let count = app.history.count
+        app.handle(.drowned(others("Dancing in the moonlight.", 2, kept: true)), about); wait(0.3)
+        expect(app.history.first?.note == "Not typed: too loud to hear you" && board.string(forType: .string) == nil && said("couldn't hear you") && said("What I did catch"), "only a song could be heard: not typed, in the history, and it says what helps", "\(app.overlay.model.phase)")
+        if app.history.count > count { app.delete(app.history[0].id) }
+        let empty = app.history.count; app.handle(.wordless(others("", 2, kept: true), "Too loud to hear you"), about); wait(0.4)
+        expect(app.history.count == empty + 1 && app.history[0].note == "Too loud to hear you" && app.canPutBack(app.history[0]), "no words at all: “That was me” is there too", "\(app.history[0])")
+        if app.history.count > empty { app.thatWasMe(app.history[0].id); wait(0.6); expect(app.history[0].text == "Good morning everybody." && app.history[0].note == "Put back", "and it reads everything again", "\(app.history[0])"); app.delete(app.history[0].id); board.clearContents() }
+        app.overlay.close(); app.handle(.drowned(nil), about); wait(0.2)
+        expect(app.history.count == count && said("couldn't hear you") && !said("What I did catch"), "nothing at all could be heard: it says so", "\(app.overlay.model.phase)"); app.overlay.close()
         let part = app.add(others("I will be there.", 3.4, kept: true), "I will be there.")
         expect(app.history.first?.note == "Left out 3 s of another voice" && app.canPutBack(app.history[0]), "partly somebody else: the history says how much", "\(app.history[0])")
         app.readAgain = { _, done in done(nil) }; app.thatWasMe(part); wait(0.5)
@@ -172,10 +181,10 @@ import SwiftUI
 
     /// Dictate into a (made-up) box of another app, change the text there, and look at what the app makes of it.
     private static func edits(_ app: AppState, _ result: (String) -> Dictation.Result, _ wait: (Double) -> Void, _ expect: (Bool, String, String) -> Void) {
-        final class Field: @unchecked Sendable { let lock = NSLock(); var v = ""; var text: String { get { lock.withLock { v } } set { lock.withLock { v = newValue } } } }
+        final class Field: @unchecked Sendable { let lock = NSLock(); var v = "", c: Int?; var cursor: Int? { get { lock.withLock { c } } set { lock.withLock { c = newValue } } }; var text: String { get { lock.withLock { v } } set { lock.withLock { v = newValue } } } }
         let field = Field(), dictionary = app.settings.dictionary
-        let box = EditWatcher.Box(same: { _ in true }, element: nil, value: { field.text })
-        app.edits.onEdit = { id, was, now in MainActor.assumeIsolated { app.edited(id, was, now) } }
+        let box = EditWatcher.Box(same: { _ in true }, element: nil, value: { field.text }, cursor: { field.cursor })
+        app.edits.onEdit = { id, was, now, early in MainActor.assumeIsolated { app.edited(id, was, now, early: early) } }
         app.settings.dictionary = []
         func say(_ text: String) -> UUID {
             let id = app.add(result(text), text), at = (field.text as NSString).length
@@ -199,9 +208,10 @@ import SwiftUI
         expect(item(two)?.meant == nil && item(two)?.fromEdit == nil, "only reworded: nothing is noted", "\(String(describing: item(two)?.meant))")
         expect(item(three)?.meant == "Ask Marianka to come.", "the second one was misheard", "\(String(describing: item(three)?.meant))")
         // Everyday words: said too, but not as learned.
+        for _ in 0..<40 where app.overlay.model.phase != .hidden { wait(0.2) }         // a message still on the screen would be joined
         let plain = say("You can keep armor.")
         field.text = field.text.replacingOccurrences(of: "armor", with: "murmur"); for _ in 0..<30 where app.fixed[plain] == nil { wait(0.2) }
-        expect(app.overlay.model.phase == .message("Noted: “murmur”, not “armor”."), "everyday words: the pop-up says it was noted", "\(app.overlay.model.phase)")
+        expect(app.overlay.model.phase == .message("Noted: “murmur”, not “armor”. Fix it once more and it will be replaced from then on."), "everyday words: the pop-up says it was noted", "\(app.overlay.model.phase)")
         expect(app.fixed[plain]?.contains("everyday words") == true && item(plain)?.meant == "You can keep murmur.", "the history says why nothing is replaced", "\(app.fixed[plain] ?? "nothing")")
         // Fixed, and the next sentence is dictated at once.
         let quick = say("It has rocked.")
@@ -221,6 +231,19 @@ import SwiftUI
         // Typed by hand in the history: an edit elsewhere never overwrites it.
         app.draft(four, "The Pemans song was loud."); app.commitDrafts(); wait(0.5)
         app.edited(four, "The Pamance song is loud.", "The Pamanze song is loud."); expect(item(four)?.meant == "The Pemans song was loud.", "what was typed in the history stays", "\(String(describing: item(four)?.meant))")
+        // The cursor went on to the end: learned within a second and a half, without waiting for more. Rewording is said too, once.
+        app.overlay.close(); field.text = ""; wait(0.6); app.settings.dictionary = []
+        let fast = say("Send it to Zolando again."); field.cursor = 0; let t0 = Date()
+        field.text = "Send it to Zalando again. "; field.cursor = 25; app.edits.key(isReturn: false)
+        while app.settings.dictionary.isEmpty, -t0.timeIntervalSinceNow < 4 { wait(0.05) }
+        let took = -t0.timeIntervalSinceNow
+        expect(took < 1.7 && app.overlay.model.phase == .message("Learned: “Zolando” becomes “Zalando”."), "fixed and the cursor moved on: learned at once", String(format: "%.1f s, \(app.overlay.model.phase)", took))
+        app.overlay.close(); wait(3); expect(app.overlay.model.phase == .hidden, "and not said a second time", "\(app.overlay.model.phase)")
+        field.text = ""; wait(0.6); app.settings.dictionary = [.init(term: "Zalando", aliases: ["Zolando"])]
+        let re = say("Bring the red box."); field.text = "Bring the heavy box. "; field.cursor = 21; app.edits.key(isReturn: false)
+        for _ in 0..<40 where app.overlay.model.phase == .hidden { wait(0.1) }
+        expect(app.overlay.model.phase == .message("That looks like rewording, so nothing was learned."), "another word with another meaning: it says that nothing was learned", "\(app.overlay.model.phase)")
+        app.overlay.close(); field.text = ""; wait(0.6); field.cursor = nil; for id in [fast, re] { app.delete(id) }
         app.edits.finishNow(); app.settings.dictionary = dictionary; app.overlay.close()
         for id in [one, two, three, four] { app.delete(id) }; wait(0.4)
     }

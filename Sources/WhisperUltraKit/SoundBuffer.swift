@@ -12,6 +12,8 @@ public final class SoundBuffer: @unchecked Sendable {
 
     public func append(_ x: UnsafeBufferPointer<Float>) { locked { data.append(contentsOf: x) } }
     public func append(_ x: [Float]) { locked { data.append(contentsOf: x) } }
+    /// Everything from there on is written anew.
+    public func replace(from: Int, _ x: [Float]) { locked { data.replaceSubrange(min(from, data.count)..., with: x) } }
     public var count: Int { locked { data.count } }
     /// Without the stretches in `muted`, unless the `whole` sound is asked for.
     public func copy(_ from: Int, _ to: Int, whole: Bool = false) -> [Float] {

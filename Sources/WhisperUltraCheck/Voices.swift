@@ -54,6 +54,7 @@ func ownLive(_ scenes: String, _ list: String, _ off: Bool) throws {
         d.onEvent = { e, _ in
             switch e {
             case .finished(let r): got = r.text; how = "typed"; ms = r.readyAt - r.releasedAt; others = r.others; done.signal()
+            case .drowned(let r): how = "drowned: " + (r?.text ?? ""); done.signal()
             case .stranger(let r): how = "stranger"; ms = r.readyAt - r.releasedAt; others = r.others; done.signal()
             case .unsure(let r): how = "unsure: " + r.text; done.signal()
             case .nothingHeard: how = "nothing"; done.signal()
@@ -69,3 +70,42 @@ func ownLive(_ scenes: String, _ list: String, _ off: Bool) throws {
     try JSONSerialization.data(withJSONObject: rows, options: .prettyPrinted).write(to: URL(fileURLWithPath: scenes + (off ? ".off" : ".live")))
     print(String(format: "memory %.0f MB", Memory.footprintMB()))
 }
+/// loud <manifest> <list of the owner's recordings> <out.json>: recordings in a loud place through the whole dictation, at the speed of a real microphone.
+/// The list has its voices next to it (see `own`). The filter's key is made from it the way the app does it.
+func loudLive(_ manifest: String, _ list: String, _ out: String) throws {
+    var profile = VoiceProfile()
+    let voices = try JSONDecoder().decode([String: [VoiceProfile.Sample]].self, from: Data(contentsOf: URL(fileURLWithPath: list + ".voices"))).sorted { $0.key < $1.key }
+    for (_, v) in voices { _ = profile.learn(v) }
+    try JSONEncoder().encode(profile).write(to: OwnVoice.file)
+    let engine = SpeechEngine(), mic = Player(), own = OwnVoice()
+    var s = Settings(); s.keepMicReady = 0
+    let d = Dictation(engine: engine, mic: mic, settings: s, voice: own), ready = DispatchSemaphore(value: 0)
+    engine.onState = { if $0 == .ready { ready.signal() } }
+    engine.prepare(s); ready.wait()
+    own.set(true) { own.catchUp({ voices.map { _ in UUID() } }, sound: { [n = Counter()] _ in let i = n.next(); return i < voices.count ? load(voices[i].key) : nil }); ready.signal() }; ready.wait()
+    while own.inspect({ !$0.caughtUp }) { usleep(100_000) }
+    struct Row: Codable { let cond: String, path: String, ref: String, hyp: String, how: String, ms: Double, dur: Double, live: Int }
+    var rows: [Row] = []
+    for it in try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: manifest))) {
+        let x = load(it.path), done = DispatchSemaphore(value: 0); nonisolated(unsafe) var got = "", how = "", ms = 0.0, live = 0
+        d.onEvent = { e, _ in
+            switch e {
+            case .finished(let r): got = r.text; how = "typed"; ms = r.readyAt - r.releasedAt; done.signal()
+            case .stranger(let r): how = "stranger: " + r.text; done.signal()
+            case .drowned(let r): how = "drowned: " + (r?.text ?? ""); done.signal()
+            case .unsure(let r): how = "unsure: " + r.text; done.signal()
+            case .nothingHeard: how = "nothing"; done.signal()
+            case .problem(let p): how = p; done.signal()
+            case .words: live += 1
+            default: break
+            }
+        }
+        mic.sound = x; d.keyDown(nowMs()); usleep(UInt32(Double(x.count) / 16_000 * 1e6)); d.keyUp(nowMs()); done.wait()
+        rows.append(Row(cond: it.cond, path: it.path, ref: it.ref, hyp: got, how: how, ms: ms, dur: it.dur, live: live))
+        print(String(format: "%@ %.1f s, %@ after %.0f ms, %d previews: %@", it.cond, it.dur, how, ms, live, got))
+        usleep(100_000)
+    }
+    try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: out))
+    print(String(format: "memory %.0f MB", Memory.footprintMB()))
+}
+final class Counter: @unchecked Sendable { private var n = -1; func next() -> Int { n += 1; return n } }

@@ -112,6 +112,7 @@ if args.contains("--warm-up") {
     let e = SpeechEngine(), done = DispatchSemaphore(value: 0), t = nowMs()
     e.onState = { switch $0 { case .ready, .failed: done.signal(); default: break } }
     e.prepare(s); done.wait()
+    if s.onlyMyVoice { VoiceFilter.warmUp() }
     print(String(format: "model \(e.state) after %.1f s, memory %.0f MB", (nowMs() - t) / 1000, Memory.footprintMB()))
     exit(e.state == .ready ? 0 : 1)
 }

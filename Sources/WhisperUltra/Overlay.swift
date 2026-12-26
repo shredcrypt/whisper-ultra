@@ -12,6 +12,7 @@ import SwiftUI
     var preview = true
     var keyName = "right ⌥"
     var top = false
+    var note: String?               // why it takes longer than usual
     static let bars = 28
 
     func show(_ heard: [LiveTranscript.Word]) {
@@ -30,7 +31,7 @@ import SwiftUI
         a.text.count == 1 && b.text.count == 1 && (LiveTranscript.isSpaceless(a.text) || LiveTranscript.isSpaceless(b.text)) && a.start == b.start
     }
     func push(_ level: Float) { levels.removeFirst(); levels.append(level) }
-    func reset() { words = []; settled = 0; locked = false; levels = levels.map { _ in 0 } }
+    func reset() { words = []; settled = 0; locked = false; note = nil; levels = levels.map { _ in 0 } }
 }
 
 /// The small dark capsule with the moving bars, and above it the words as they are heard.
@@ -50,6 +51,9 @@ struct OverlayView: View {
                 card { Text(text).font(.system(size: 13.5)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 400, alignment: .leading) }
             } else if model.preview, !model.words.isEmpty, model.phase != .hidden {
                 card { LiveWords(words: model.words, settled: model.settled, done: model.phase == .finishing) }
+            }
+            if model.phase == .finishing, let note = model.note {
+                card { Text(note).font(.system(size: 13.5)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 400, alignment: .leading) }
             }
             if !model.top { pill }
         }
@@ -149,6 +153,8 @@ struct Bars: View {
     let model = OverlayModel()
     private let panel: NSPanel
     private var hide: DispatchWorkItem?
+    /// The checks look at `model` instead: nothing of theirs may show up on the screen of somebody who is working.
+    static var onScreen = true
 
     init() {
         panel = NSPanel(contentRect: CGRect(origin: .zero, size: OverlayView.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -161,7 +167,7 @@ struct Bars: View {
     func show(_ phase: OverlayModel.Phase) {
         hide?.cancel(); hide = nil
         model.phase = phase
-        if !panel.isVisible { place(); panel.orderFrontRegardless() }
+        if Self.onScreen, !panel.isVisible { place(); panel.orderFrontRegardless() }
     }
     private func place() {
         let mouse = NSEvent.mouseLocation

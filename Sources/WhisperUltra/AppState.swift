@@ -32,9 +32,12 @@ typealias Settings = WhisperUltraKit.Settings
     var playing: UUID?              // the recording that is being played
     var fixed: [UUID: String] = [:] // what happened to a correction, shown under it
     @ObservationIgnored var saidAbout: [UUID: Set<String>] = [:]     // what the pop-ups already said about an edit
+    @ObservationIgnored var handled: [UUID: String] = [:]            // the last version of a dictated text that was looked at
 
     var ownVoice = OwnVoice.State.off
     var voiceRemembered = false     // there is something to forget
+    var voiceSample = false         // a few clear seconds of the voice are kept, for loud places
+    var filterMissing = false       // the part for loud places could not be downloaded
     var puttingBack: Set<UUID> = []
 
     @ObservationIgnored let own = OwnVoice()
@@ -95,7 +98,7 @@ typealias Settings = WhisperUltraKit.Settings
         hotkey.onEscape = { d.cancel() }
         hotkey.onOther = { d.wasShortcut() }
         hotkey.onKey = { [edits] in edits.key(isReturn: $0) }
-        edits.onEdit = { id, was, now in MainActor.assumeIsolated { AppState.shared.edited(id, was, now) } }
+        edits.onEdit = { id, was, now, early in MainActor.assumeIsolated { AppState.shared.edited(id, was, now, early: early) } }
         watchDevices()
         refreshPermissions()
         engine.prepare(settings)
@@ -220,7 +223,12 @@ typealias Settings = WhisperUltraKit.Settings
         case .level(let l): o.model.push(l); if about.test { micTestLevel = l }
         case .words(let w): o.model.show(w); if about.test { testText = Polish.text(w) }
         case .locked: o.model.locked = true
-        case .finishing: o.show(.finishing)
+        case .finishing:
+            o.show(.finishing); o.model.note = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { [weak self] in
+                guard let self, modelState == .loading, overlay.model.phase == .finishing else { return }
+                overlay.model.note = "The speech model is still starting. Your words are kept and get typed in a moment."
+            } }
         case .cancelled:
             if let sid = about.sessionID { activeContexts.removeValue(forKey: sid) }
             if !about.recording { activeContexts.removeAll() }
@@ -248,15 +256,21 @@ typealias Settings = WhisperUltraKit.Settings
             over(about)
             if about.test { testText = r.text + "  (too unsure to type)"; hideOverlay(); return }
             let unsureNote = [r.missing, "Not typed: too unsure"].compactMap { $0 }.joined(separator: " · ")
-            let unsureMsg = [r.missing, "I'm not sure I heard this right, so I didn't type it: “\(Self.short(r.text))”. You can copy it from the Whisper Ultra menu."].compactMap { $0 }.joined(separator: " ")
+            let unsureMsg = r.loud ? "It's loud here and I'm not sure I heard you right, so I didn't type it: “\(Self.short(r.text))”. It's in the Whisper Ultra menu." : [r.missing, "I'm not sure I heard this right, so I didn't type it: “\(Self.short(r.text))”. You can copy it from the Whisper Ultra menu."].compactMap { $0 }.joined(separator: " ")
             _ = add(r, r.text, note: unsureNote)
             tell(unsureMsg)
         case .stranger(let r):
             if let id = r.contextID { activeContexts.removeValue(forKey: id) }
             over(about)
             if about.test { testText = "That didn't sound like you, so it would not be typed: “\(Self.short(r.text))”"; hideOverlay(); return }
-            _ = add(r, r.text, note: "Not typed: another voice")
+            _ = add(r, r.text, note: Self.strangerNote)
             tell("That didn't sound like you, so I didn't type it. Was it you? Choose “That was me” in the Whisper Ultra menu. Is a friend trying it? Turn off “Only my voice” there.")
+        case .drowned(let r):
+            if let id = about.sessionID { activeContexts.removeValue(forKey: id) }
+            over(about)
+            if about.test { testText = Self.tooLoud; hideOverlay(); return }
+            if let r { _ = add(r, r.text, note: Self.drownedNote) }
+            tell(Self.tooLoud + (r == nil ? "" : " What I did catch is in the Whisper Ultra menu."))
         case .finished(let r):
             over(about)
             if about.test { testText = r.text; hideOverlay() } else { deliver(r) }
@@ -267,6 +281,8 @@ typealias Settings = WhisperUltraKit.Settings
         if !about.recording { isDictating = false; isTesting = false; micTestLevel = nil; planUnload(); edits.rest(false) }
         onChange?()
     }
+    static let strangerNote = "Not typed: another voice", drownedNote = "Not typed: too loud to hear you"
+    static let tooLoud = "It's so loud here that I couldn't hear you. Move closer to the Mac, speak up a little, or put your earbuds' microphone first in Settings."
     /// Enough to recognise it; the whole text is in the history.
     static func short(_ t: String) -> String { t.count <= 110 ? t : t.prefix(100).trimmingCharacters(in: .whitespaces) + "…" }
     /// A second message joins the first one instead of wiping it away unread. The same one is not said twice.
@@ -338,6 +354,7 @@ typealias Settings = WhisperUltraKit.Settings
         let watchElement = freshCursor?.focusedElement ?? ctx?.focusedElement
         let watchLocation = freshCursor?.cursorLocation ?? ctx?.cursorLocation
 
+        let left = r.others >= 1 ? " Another voice was left out." : ""
         let itemID = add(r, text, note: note, heard: r.heard ?? (settings.cleanup || settings.translate ? r.text : nil))
         paster.paste(pasteText) { [self] how in
             switch how {
@@ -351,11 +368,11 @@ typealias Settings = WhisperUltraKit.Settings
             case .copied:
                 Log.write("pasted: nobody took the text, left it on the clipboard")
                 updateHistoryNote(itemID, extra: "Not typed: copied to clipboard")
-                tell("There was no text box to type in. Your words are copied: press ⌘V where you want them." + (note.map { " " + $0 } ?? ""))
+                tell("There was no text box to type in. Your words are copied: press ⌘V where you want them." + (note.map { " " + $0 } ?? "") + left)
             case .lost:
                 Log.write("pasted: nobody took the text, and the clipboard was used for something else")
                 updateHistoryNote(itemID, extra: "Not typed")
-                tell("There was no text box to type in. You can copy your words from the Whisper Ultra menu." + (note.map { " " + $0 } ?? ""))
+                tell("There was no text box to type in. You can copy your words from the Whisper Ultra menu." + (note.map { " " + $0 } ?? "") + left)
             }
         }
         hideOverlay()
@@ -363,7 +380,7 @@ typealias Settings = WhisperUltraKit.Settings
 
     @discardableResult
     func add(_ r: Dictation.Result, _ text: String, note: String? = nil, heard: String? = nil) -> UUID {
-        let left = r.others > 0 && note != "Not typed: another voice" ? "Left out \(max(1, Int(r.others.rounded()))) s of another voice" : nil
+        let left = r.others > 0 && !text.isEmpty && note != Self.strangerNote && note != Self.drownedNote ? "Left out \(max(1, Int(r.others.rounded()))) s of another voice" : nil
         let notes = [note, left].compactMap { $0 }.joined(separator: " · ")
         var item = HistoryItem(text: text, seconds: r.seconds, ms: r.readyAt - r.releasedAt, note: notes.isEmpty ? nil : notes, heard: heard)
         if r.others > 0 { item.others = r.others }

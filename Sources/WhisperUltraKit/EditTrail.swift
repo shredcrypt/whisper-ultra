@@ -12,11 +12,15 @@ public struct EditTrail: Sendable {
         var changedAt: Double, seenAt: Double
         var calm: String                                // the last version that stood still, so never a half-typed word
         var told: String                                // the last version that was handed over
+        var spot = 0..<0                                // where the last change was made
+        var glimpsed = ""                               // handed over early, because the cursor had left the changed word
+        /// The cursor has left the word, but he may not be done with the sentence yet.
+        public internal(set) var early = false
     }
     /// Shorter than a pause between two words, longer than one between two letters.
     static let calmAfter = 600.0
     /// So long after the last change he is done with it.
-    static let doneAfter = 3500.0
+    static let doneAfter = 2500.0
     public private(set) var parts: [Part] = []
     /// Finished while the next text was being put in; handed over with the next reading.
     private var ready: [Part] = []
@@ -43,7 +47,8 @@ public struct EditTrail: Sendable {
 
     /// Takes in how the box reads now. Gives back the texts that are finished: they stood still long enough, or they are gone
     /// from the box (sent). `sent`: Return was pressed after the last letter was seen, so the last version is a whole one.
-    public mutating func read(_ value: String, at t: Double, sent: Bool) -> [Part] {
+    /// `cursor`: where it stands, only asked for when a change stands still.
+    public mutating func read(_ value: String, at t: Double, sent: Bool, cursor: () -> Int? = { nil }) -> [Part] {
         let box = Self.units(value)
         var out = ready; ready = []
         if box != now {
@@ -73,7 +78,8 @@ public struct EditTrail: Sendable {
                 }
                 part.range = max(0, a)..<min(box.count, max(a, b))
                 let new = text(part.range)
-                if new != part.text { part.text = new; part.changedAt = t }
+                if new != part.text { part.text = new; part.changedAt = t; part.spot = p..<(p + added) }
+                else if cut.upperBound <= part.spot.lowerBound { let by = added - cut.count; part.spot = (part.spot.lowerBound + by)..<(part.spot.upperBound + by) }
                 stay.append(part)
             }
             parts = stay
@@ -82,6 +88,10 @@ public struct EditTrail: Sendable {
             parts[i].seenAt = t
             if t - parts[i].changedAt >= Self.calmAfter { parts[i].calm = parts[i].text }
             if t - parts[i].changedAt >= Self.doneAfter, parts[i].calm != parts[i].told { parts[i].told = parts[i].calm; out.append(parts[i]) }
+            else if t - parts[i].changedAt >= Self.calmAfter, parts[i].calm != parts[i].told, parts[i].calm != parts[i].glimpsed, let c = cursor(), left(parts[i].spot, c) {
+                parts[i].glimpsed = parts[i].calm
+                var p = parts[i]; p.early = true; out.append(p)
+            }
         }
         return out
     }
@@ -92,6 +102,14 @@ public struct EditTrail: Sendable {
     }
     public var changedAt: Double { parts.map(\.changedAt).max() ?? 0 }
 
+    /// Is the cursor outside the word that was changed?
+    private func left(_ spot: Range<Int>, _ cursor: Int) -> Bool {
+        func space(_ i: Int) -> Bool { [32, 9, 10, 13].contains(now[i]) }
+        var a = min(spot.lowerBound, now.count), b = min(spot.upperBound, now.count)
+        while a > 0, !space(a - 1) { a -= 1 }
+        while b < now.count, !space(b) { b += 1 }
+        return cursor < a || cursor > b
+    }
     /// With the letters that touch it: "Pamance" + "s" typed right behind it is one word.
     private func text(_ r: Range<Int>) -> String {
         func letter(_ u: UInt16) -> Bool { UnicodeScalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true }
@@ -179,6 +197,10 @@ extension Learning {
         }
         if !out.swaps.isEmpty { out.meant = layout(words, like: pasted) }
         return out
+    }
+    /// Was a word swapped for another one? Words that were only added or taken away are his own writing.
+    public static func reworded(_ pasted: String, _ edited: String) -> Bool {
+        changes(ContextPolish.tokenizeWords(pasted), ContextPolish.tokenizeWords(edited)).contains { c in !c.meant.isEmpty && c.heard.contains { h in !c.meant.contains { Polish.key($0) == Polish.key(h) } } }
     }
     /// A list stays a list: the line breaks of the text come back between its words.
     private static func layout(_ words: [String], like pasted: String) -> String {

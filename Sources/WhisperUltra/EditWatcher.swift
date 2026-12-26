@@ -6,8 +6,8 @@ import WhisperUltraKit
 /// sentence itself. Everything happens on its own background queue; while somebody dictates it rests.
 final class EditWatcher: @unchecked Sendable {
     /// A text box somewhere. `value` is nil when it cannot be read right now.
-    struct Box { let same: (Box) -> Bool; let element: AXUIElement?; let value: () -> String? }
-    var onEdit: (UUID, _ pasted: String, _ edited: String) -> Void = { _, _, _ in }      // on the main thread
+    struct Box { let same: (Box) -> Bool; let element: AXUIElement?; let value: () -> String?; var cursor: () -> Int? = { nil } }
+    var onEdit: (UUID, _ pasted: String, _ edited: String, _ early: Bool) -> Void = { _, _, _, _ in }      // on the main thread
     private let queue = DispatchQueue(label: "whisper-ultra.edits", qos: .utility)
     private var trail = EditTrail(), box: Box?, until = 0.0, missingSince = 0.0, cost = 0.0, resting = false
     private var next: DispatchWorkItem?, soon: DispatchWorkItem?
@@ -18,7 +18,7 @@ final class EditWatcher: @unchecked Sendable {
     static let minutes = 4.0
 
     static func box(_ el: AXUIElement) -> Box {
-        Box(same: { $0.element.map { CFEqual($0, el) } ?? false }, element: el, value: { ScreenContext.readFieldValue(of: el, wait: 0.25) })     // a busy app may take its time, nobody waits for this
+        Box(same: { $0.element.map { CFEqual($0, el) } ?? false }, element: el, value: { ScreenContext.readFieldValue(of: el, wait: 0.25) }, cursor: { ScreenContext.cursor(in: el) })     // a busy app may take its time, nobody waits for this
     }
 
     /// The other app took the text. It needs a moment until it stands in the box.
@@ -50,7 +50,7 @@ final class EditWatcher: @unchecked Sendable {
     /// At the end of the app, on the main thread: what was changed is written down at once.
     func finishNow() {
         let left = queue.sync { () -> [EditTrail.Part] in let p = trail.end(); finish(); return p }
-        for p in left { onEdit(p.id, p.pasted, p.text) }
+        for p in left { onEdit(p.id, p.pasted, p.text, false) }
     }
 
     private func finish() { hand(trail.end()); box = nil; next?.cancel(); soon?.cancel(); watching = false }
@@ -72,11 +72,11 @@ final class EditWatcher: @unchecked Sendable {
         missingSince = 0
         // Whole only if the box was read after the last letter, before Return emptied it.
         let sent = t - returnAt < 1500 && readAt > keyAt + 40
-        hand(trail.read(v, at: t, sent: sent))
+        hand(trail.read(v, at: t, sent: sent, cursor: box.cursor))
         readAt = t
         if t > until, t - trail.changedAt > 30_000 { finish() }
     }
     private func hand(_ parts: [EditTrail.Part]) {
-        for p in parts { DispatchQueue.main.async { [onEdit] in onEdit(p.id, p.pasted, p.text) } }
+        for p in parts { DispatchQueue.main.async { [onEdit] in onEdit(p.id, p.pasted, p.text, p.early) } }
     }
 }

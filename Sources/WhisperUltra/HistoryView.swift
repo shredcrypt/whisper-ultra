@@ -59,7 +59,7 @@ struct HistoryRow: View {
                     }
                     if app.canPutBack(item) {
                         Button("That was me") { app.thatWasMe(item.id) }.disabled(app.puttingBack.contains(item.id))
-                            .help("Puts back what was left out and copies the whole text. If yours is the only voice in it, Whisper Ultra learns from it too.")
+                            .help("Puts back what was left out and copies the whole text. If yours is the only voice in it and it's quiet around you, Whisper Ultra learns from it too.")
                     }
                     if !item.text.isEmpty { Button(copied ? "Copied" : "Copy") { app.paster.copy(item.text); copied = true } }
                     Button { onDelete() } label: { Image(systemName: "trash") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("Delete").accessibilityLabel("Delete")

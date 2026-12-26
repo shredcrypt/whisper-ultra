@@ -37,9 +37,50 @@ enum VoiceCheck {
         let alike = zip(now, me).reduce(Float(0)) { $0 + $1.0 * $1.1 }
         expect(alike < 0.45 && p.likeness(now) > 0.7 && p.samples.count <= VoiceProfile.most, "it follows a voice that changes slowly", "\(alike) \(p.likeness(now)) \(p.samples.count)")
         let cold = random(); expect(!p.learn([sample(cold)]) && p.learn([sample(cold)], confirmed: true) && p.likeness(cold) > 0.9 && p.likeness(now) > 0.7, "“That was me” teaches it a voice it didn't know, next to the usual one")
+        // In a loud café: the singer must not become the owner.
+        let singer = random(); var fresh = VoiceProfile()
+        expect(!p.learn([sample(singer)], confirmed: true, loud: true) && !p.learn([sample(singer)], loud: true) && p.likeness(singer) < 0.4 && p.learn([sample(near(now, 0.3))], loud: true), "where it is loud, “That was me” teaches nothing, but a clear voice still does", "\(p.likeness(singer))")
+        for _ in 0..<5 { _ = fresh.learn([sample(singer)], loud: true) }
+        expect(!fresh.isKnown && fresh.waiting.isEmpty, "and a song is not taken for the owner before the voice is known")
         let guest = random(); expect(!p.learn([sample(near(now, 0.3)), sample(guest)], confirmed: true) && p.likeness(guest) < 0.4, "with two voices in it, it doesn't guess whose is whose, and learns neither", "\(p.likeness(guest))")
         let back = try? JSONDecoder().decode(VoiceProfile.self, from: JSONEncoder().encode(p)); expect(back == p && back?.likeness(cold) == p.likeness(cold), "saved and read again: the same")
         expect(!WhoSpeaks.isOther(0.0, seconds: 1, voiced: 0.9) && !WhoSpeaks.isOther(0.0, seconds: 3, voiced: 0.2) && WhoSpeaks.isOther(0.05, seconds: 3, voiced: 0.9), "too short or whispered: it stays, in doubt for the owner")
+        expect(WhoSpeaks.limit(standsOut: 25) == 1 && WhoSpeaks.limit(standsOut: 10) < 0.2 && WhoSpeaks.limit(standsOut: 14) < 0.5, "the less the voice stands out from the noise, the surer it has to be before it leaves somebody out")
+        // The clearest seconds of the voice, kept for loud places.
+        func talk(_ level: Float, noise: Float, _ s: Double = 6) -> [Float] {
+            (0..<Int(s * 16_000)).map { i in Float.random(in: -noise...noise, using: &rng) + ((i / 4800) % 4 == 3 ? 0 : level * sin(Float(i) * 0.06)) }
+        }
+        var k = VoiceKeys()
+        expect(!k.offer(talk(0.2, noise: 0.002, 2), likeness: 0.8, whispered: false, from: UUID()) && !k.isReady, "too short to keep")
+        let first = UUID()
+        expect(k.offer(talk(0.05, noise: 0.004), likeness: 0.6, whispered: false, from: first) && k.isReady && k.voice.count == Isolator.keyLength, "three seconds are kept", "\(k.voice.count)")
+        expect(!k.offer(talk(0.3, noise: 0.001), likeness: 0.9, whispered: false, from: first), "one recording counts once")
+        for _ in 0..<2 { _ = k.offer(talk(0.1, noise: 0.004), likeness: 0.7, whispered: false, from: UUID()) }
+        expect(!k.offer(talk(0.03, noise: 0.01), likeness: 0.5, whispered: false, from: UUID()) && k.pieces.count == 3, "a worse one doesn't replace them", "\(k.pieces.map(\.score))")
+        expect(k.offer(talk(0.3, noise: 0.002), likeness: 0.8, whispered: false, from: UUID()) && k.pieces.count == 3 && !k.pieces.contains { $0.from == first }, "a clearer one takes the place of the worst", "\(k.pieces.map(\.score))")
+        let before = k.voice; _ = k.offer(talk(0.02, noise: 0.001), likeness: 0.6, whispered: true, from: UUID())
+        expect(k.pieces.count == 4 && k.voice.count == Isolator.keyLength && k.voice != before, "a whisper is kept next to them, and both are followed")
+        expect((try? JSONDecoder().decode(VoiceKeys.self, from: JSONEncoder().encode(k))) == k, "saved and read again: the same")
+        // The original while the owner speaks, and hardly anything of the song while they don't. From 3 to 3.4 s they are very soft, and
+        // from 4 to 5 s they say nothing: both are in the middle of what they say.
+        func own(_ i: Int) -> Float { switch Double(i) / 16_000 { case 2..<3, 3.4..<4, 5..<6: 0.08; case 3..<3.4: 0.001; default: 0.0001 } }
+        let n = 160_000, song = (0..<n).map { 0.1 * sin(Float($0) * 0.9) }, voice = (0..<n).map { own($0) * sin(Float($0) * 0.05) }
+        let mixed = zip(song, voice).map { $0 + $1 }, all = { (a: Int, b: Int) in Array(mixed[a..<min(b, n)]) }
+        var b = Blend(), out: [Float] = [], again = 0
+        func put(_ z: (from: Int, sound: [Float])) { again += out.count - z.from; out = Array(out.prefix(z.from)) + z.sound }
+        for a in stride(from: 0, to: n, by: 7_000) { put(b.add(Array(voice[a..<min(a + 7_000, n)]), original: all)) }
+        let early = out.count; put(b.add([], last: true, original: all))
+        var whole = Blend(); let once = whole.add(voice, last: true, original: all).sound
+        func loud(_ a: Int, _ b: Int) -> Float { Loudness.steps(Array(out[a..<b])).max()! }
+        func least(_ a: Int, _ b: Int) -> Float { Loudness.steps(Array(out[a..<b])).min()! }
+        expect(out.count == n && early > n - 6_000 && zip(out, once).allSatisfy { abs($0 - $1) < 1e-5 }, "in pieces or in one go, the sound is the same", "\(out.count) \(early)")
+        expect(loud(0, 26_000) < 0.001 && loud(102_000, n) < 0.001, "the song is gone while the owner is silent", "\(loud(0, 26_000)) \(loud(102_000, n))")
+        expect(least(33_000, 95_000) > 0.06 && again > 5_000, "and nothing is taken out of the middle of what they say", "\(least(33_000, 95_000)) \(again)")
+        expect(abs(b.spoken - 2.6) < 0.25 && b.share > -5, "it knows how long they spoke", "\(b.spoken) \(b.share)")
+        var none = Blend(); _ = none.add([Float](repeating: 0.0005, count: 96_000), last: true) { Array(song[$0..<$1]) }
+        expect(none.spoken == 0 && VoiceFilter.isDrowned(share: none.share, spoken: none.spoken, words: 9, sure: 1), "only a song: nothing of the owner", "\(none.share) \(none.spoken)")
+        expect(!VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 11, sure: 0.85) && VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 2, sure: 0.96)
+            && VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 9, sure: 0.5) && !VoiceFilter.isDrowned(share: -14, spoken: 0.5, words: 2, sure: 0.5), "a clear sentence counts even when it is faint, a scrap of a song doesn't")
         let old = try? JSONDecoder().decode(Settings.self, from: Data("{}".utf8)); expect(old?.onlyMyVoice == true, "it is on by default, also after an update")
     }
 
@@ -72,12 +113,13 @@ enum VoiceCheck {
                 case .finished(let r): out = ("typed", r); done.signal()
                 case .stranger(let r): out = ("stranger", r); done.signal()
                 case .unsure(let r): out = ("unsure", r); done.signal()
+                case .drowned(let r): out = ("drowned", r); done.signal()
                 case .nothingHeard: out = ("nothing", nil); done.signal()
                 case .problem(let p): out = (p, nil); done.signal()
                 default: break
                 }
             }
-            mic.sound = x; d.keyDown(nowMs()); usleep(UInt32(Double(x.count) / 16_000 * 1e6)); d.keyUp(nowMs()); done.wait(); usleep(150_000); settle()
+            mic.sound = x; d.keyDown(nowMs()); usleep(UInt32(Double(x.count) / 16_000 * 1e6)); d.keyUp(nowMs()); if done.wait(timeout: .now() + 20) == .timedOut { out.0 = "no answer" }; usleep(150_000); settle()
             return out
         }
         own.set(true) { ready.signal() }
@@ -126,6 +168,8 @@ enum VoiceCheck {
         s.onlyMyVoice = true; d.update(s); own.set(true) { ready.signal() }; ready.wait(); expect(own.state == .knows(5), "switched on again: still knows the owner, nothing about the guest", "\(own.state)")
         let both = SoundBuffer(); both.append(me[1] + pause + him); own.confirm(both, from: UUID()); settle()
         r = dictate(him); expect(r.how == "stranger" && own.state == .knows(5), "“That was me” with two people in it: the other one stays a stranger", "\(r) \(own.state)")
+        let party = SoundBuffer(); party.append(him.map { $0 + Float.random(in: -0.06...0.06) }); own.confirm(party, from: UUID()); settle()
+        expect(own.inspect { p in p.samples.allSatisfy { $0.confirmed != true } } && own.state == .knows(5), "“That was me” in a loud place: nothing is learned from it", "\(own.state)")
         let b = SoundBuffer(); b.append(him); own.confirm(b, from: UUID()); settle()
         r = dictate(him); expect(r.how == "typed", "“That was me”: from then on it is typed", "\(r)")
         own.set(false); settle(); expect(own.remembers, "also while it is off there is something to forget")

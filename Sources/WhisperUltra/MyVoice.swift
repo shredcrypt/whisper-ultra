@@ -6,9 +6,14 @@ import WhisperUltraKit
 extension AppState {
     func startOwnVoice() {
         own.onState = { s in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.ownVoiceChanged(s) } } }
+        own.onFilterMissing = { m in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.filterMissing = m } } }
+        own.onSample = { h in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.voiceSample = h } } }
+        own.filter.lacking = { DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.tell(AppState.noSample) } } }
         own.onRemembers = { r in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.voiceRemembered = r } } }
+        own.filter.failed = { DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.tell("Picking your voice out of loud music isn't working right now, so songs may get typed. Quit Whisper Ultra and open it again to fix that.") } } }
         followOwnVoice()
     }
+    static let noSample = "It's loud here, and I can't pick out your voice yet, so songs may get typed. Dictate a few sentences somewhere quiet once, and I can."
     /// Also "Try Again". The voice is known at once when there are recordings from before.
     func followOwnVoice() {
         let own = own, voices = voices
@@ -41,8 +46,9 @@ extension AppState {
         case .off: "Off: anyone can dictate. Nothing is learned from voices or edits until you turn it on again."
         case .downloading: "Getting the small voice model (13 MB). Until then, everybody is typed."
         case .failed(let why): why
-        case .learning(let p): "Getting to know your voice: \(Int(p * 100))%. Until then, everybody is typed."
-        case .knows(let n): "Leaves out what other people say. Knows your voice from \(n) dictations and gets better as you talk. Turn it off to let somebody else try."
+        case .learning(let p): "Getting to know your voice: \(Int(p * 100))%. Dictate somewhere quiet for this. Until then, everybody is typed, so let nobody else try it yet."
+        case .knows(let n) where !voiceSample: "Leaves out other people. Songs too, once you've dictated a few sentences somewhere quiet. Knows your voice from \(n) dictations. Turn it off before somebody else tries."
+        case .knows(let n): "Leaves out other people, and songs where it's loud. Knows your voice from \(n) dictations and gets better as you talk. Turn it off before somebody else tries."
         }
     }
 
@@ -85,11 +91,14 @@ struct OwnVoiceRow: View {
     var body: some View {
         Row("Only my voice", app.ownVoiceNote) { Toggle("Only my voice", isOn: $app.settings.onlyMyVoice) }
         if case .failed = app.ownVoice { Button("Try again") { app.followOwnVoice() } }
+        else if app.filterMissing, app.settings.onlyMyVoice {
+            Row("Loud places", "The part that takes your voice out of loud music (57 MB) could not be downloaded, so songs may get typed. Check the internet connection.") { Button("Try again") { app.followOwnVoice() } }
+        }
         if app.voiceRemembered {
             Button("Learn my voice again…") { forgetting = true }.buttonStyle(.link)
                 .confirmationDialog("Learn your voice again?", isPresented: $forgetting) {
                     Button("Forget it and start over", role: .destructive) { app.own.startOver() }
-                } message: { Text("What is known about your voice is deleted. It is learned afresh from your next dictations while “Only my voice” is on. Until then, everybody is typed.") }
+                } message: { Text("What is known about your voice is deleted, also the few seconds of it that are kept on this Mac for loud places. Your voice is learned afresh from your next dictations while “Only my voice” is on. Until then, everybody is typed.") }
         }
     }
 }

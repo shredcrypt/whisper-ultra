@@ -11,6 +11,7 @@ struct Item: Codable { let cond: String; let path: String; let ref: String; let 
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
 if let l = ProcessInfo.processInfo.environment["LEAD"].flatMap(Int.init) { FastTdt.leadSteps = l }
+if let f = ProcessInfo.processInfo.environment["ISOLATOR"] { Isolator.folder = URL(fileURLWithPath: f, isDirectory: true) }
 func load(_ path: String) -> [Float] {
     let f = try! AVAudioFile(forReading: URL(fileURLWithPath: path), commonFormat: .pcmFormatFloat32, interleaved: false)
     precondition(f.processingFormat.sampleRate == 16_000)
@@ -107,7 +108,7 @@ case "rules":
         pairs += 1; let t = Polish.text(p.run(words("the \(a) \(b) now"))); if !t.contains("\(a) \(b)") && !t.contains(where: \.isNumber) { changed.append("\(a) \(b) → \(t)") } } }
     if pairs > 0 { print("\(pairs) pairs of ordinary words, \(changed.count) changed", changed.prefix(20)); if !changed.isEmpty { bad += 1 } }
     if let back = p.takenBack(words("Send it Monday. Bring cake. Scratch that. Bring pie.")), back.contains("cake") {} else { bad += 1; print("WRONG  what was taken back is not kept") }
-    for t in ["This is much much better.", "Go step by step by step."] where p.takenBack(words(t)) != t { bad += 1; print("WRONG  doubled words that may be meant are not kept: \(t)") }
+    for t in ["This is much much better."] where p.takenBack(words(t)) != t { bad += 1; print("WRONG  doubled words that may be meant are not kept: \(t)") }
     for t in ["I I think so.", "It is in the the car."] where p.takenBack(words(t)) != nil { bad += 1; print("WRONG  a stutter needs no line in the history: \(t)") }
     if p.takenBack(words("Send it Monday.")) != nil { bad += 1; print("WRONG  nothing was taken back here") }
     let brand = [LiveTranscript.Word(text: "Pamance", start: 0, end: 0.5, confidence: 0.8), LiveTranscript.Word(text: "bon", start: 0.5, end: 0.9, confidence: 0.8)]
@@ -216,12 +217,51 @@ case "rules":
         ("He had had enough of that that day.", "He had had enough of that that day."),
         ("It is very very good, bye bye.", "It is very very good, bye bye."),
         ("She gave her her keys.", "She gave her her keys."),
+        ("This is way way better.", "This is way way better."),
+        ("It was super super good and a big big deal.", "It was super super good and a big big deal."),
+        ("I told them many many times.", "I told them many many times."),
         ("He walked in in the morning.", "He walked in in the morning."),
         ("Turn it on on Monday.", "Turn it on on Monday."),
         ("Go go go!", "Go go go!"),
         ("I saw you, you looked great.", "I saw you, you looked great."),
         ("Call her, her mom.", "Call her, her mom."),
         ("Bora Bora and Duran Duran are great.", "Bora Bora and Duran Duran are great."),
+        // Said twice after a pause, longer false starts, words broken off, and "I mean"
+        ("I, I, I think we should go.", "I think we should go."),
+        ("So I, so I was thinking.", "So I was thinking."),
+        ("I want to build I want to build an app.", "I want to build an app."),
+        ("Yeah, so I, I was, I was wondering if we can, if we can make the, the button bigger.", "Yeah, so I was wondering if we can make the button bigger."),
+        ("I want to. I want to build an app.", "I want to build an app."),
+        ("I'm, I'm not sure.", "I'm not sure."),
+        ("The re- the redesign is done.", "The redesign is done."),
+        ("I uh, I uh, I don't know.", "I don't know."),
+        ("Is there a way, is there a way we can remove it?", "Is there a way we can remove it?"),
+        ("We should, um, we should go.", "We should go."),
+        ("Let's meet at five, I mean six.", "Let's meet at six."),
+        ("Let's meet on Monday, no, Tuesday.", "Let's meet on Tuesday."),
+        ("Send it to Bob, I mean Alice.", "Send it to Alice."),
+        ("Let's meet at five, no, make that six.", "Let's meet at six."),
+        ("Go step by step by step.", "Go step by step by step."),
+        ("Again and again and again.", "Again and again and again."),
+        ("It got darker and darker and then it rained.", "It got darker and darker and then it rained."),
+        ("It was a long, long time ago.", "It was a long, long time ago."),
+        ("No, no, no, don't do that.", "No, no, no, don't do that."),
+        ("I know, I know, it's late.", "I know, I know, it's late."),
+        ("Thank you, thank you so much.", "Thank you, thank you so much."),
+        ("So do I, I think.", "So do I, I think."),
+        ("I told you you could do it.", "I told you you could do it."),
+        ("And so on and so on until it stops.", "And so on and so on until it stops."),
+        ("Check it from time to time to see.", "Check it from time to time to see."),
+        ("I like it, I mean, it's great.", "I like it, I mean, it's great."),
+        ("I have two dogs, no cats.", "I have two dogs, no cats."),
+        ("Do you want one? No, two.", "Do you want one? No, two."),
+        ("The pre- and post-launch plan.", "The pre- and post-launch plan."),
+        ("Work work work, all day.", "Work work work, all day."),
+        ("I don't want to, I don't want it to look animated.", "I don't want to, I don't want it to look animated."),
+        ("It's not five, no, six people came.", "It's not five, no, six people came."),
+        ("Yeah. Yeah.", "Yeah. Yeah."),
+        ("The thing is is that it works.", "The thing is is that it works."),
+        ("Call 555 555 1234.", "Call 555 555 1234."),
         // Voice snippets (multi-word, case-insensitive, punctuation preserved)
         ("Send it to my email.", "Send it to jane@example.com."),
         ("Here is my cal link for tomorrow.", "Here is my https://cal.com/jane/30min for tomorrow."),
@@ -395,6 +435,11 @@ case "lists":           // lists <file>: which lines of a text would be written 
         if let l = p.list(p.run(words(String(line)))) { found += 1; print("\(line)\n>>>\n\(l)\n") }
     }
     print("\(found) of \(n) lines became lists")
+case "polish":          // every line of the input, cleaned up the way it would be typed
+    while let l = readLine() {
+        let w = l.split(separator: " ").enumerated().map { LiveTranscript.Word(text: String($0.element), start: Double($0.offset) * 0.25, end: Double($0.offset + 1) * 0.25, confidence: 0.92) }
+        print(Polish.text(Polish(settings: Settings()).run(w)))
+    }
 case "live":
     let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
     let n = Int(args[3])!, engine = SpeechEngine(), mic = Player()
@@ -478,6 +523,44 @@ case "again":
     expect(got.count == 2 && got[1].hasPrefix("text ") && !d.isActive.load(ordering: .relaxed), "forced unload mid-dictation still finishes and clears isActive", got)
     print(bad == 0 ? "key: all right" : "key: \(bad) wrong"); exit(bad == 0 ? 0 : 1)
 
+case "isolate":         // isolate <manifest> <folder> <key.wav> [key for whispers]: only the voice in the key, as 000.wav, 001.wav, …
+    let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    let model = try Isolator(), keys = try args[4...].map { try model.key(Isolator.loudest(load($0))) }
+    try FileManager.default.createDirectory(atPath: args[3], withIntermediateDirectories: true)
+    let pure = ProcessInfo.processInfo.environment["PURE"] != nil
+    var spent = 0.0, last: [Double] = [], all = 0.0
+    for (i, it) in items.enumerated() {
+        let x = load(it.path), s = Isolator.Stream(model, it.cond.hasPrefix("whisper") ? keys.last! : keys[0]), t = nowMs()
+        var y: [Float] = [], blend = Blend()
+        func mix(_ new: [Float], last: Bool = false) { if pure { y += new; return }; let z = blend.add(new, last: last) { Array(x[$0..<$1]) }; y = y.prefix(z.from) + z.sound }
+        for a in stride(from: 0, to: x.count, by: 4000) { mix(try s.push(Array(x[a..<min(a + 4000, x.count)]))) }
+        let r = nowMs(); mix(try s.rest(), last: true)
+        last.append(nowMs() - r); spent += nowMs() - t; all += Double(x.count) / 16
+        precondition(y.count == x.count)
+        let f = try AVAudioFile(forWriting: URL(fileURLWithPath: String(format: "%@/%03d.wav", args[3], i)), settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false], commonFormat: .pcmFormatFloat32, interleaved: false)
+        let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(y.count))!; b.frameLength = b.frameCapacity
+        for i in y.indices { b.floatChannelData![0][i] = max(-1, min(1, y[i])) }
+        try f.write(from: b)
+    }
+    print(String(format: "%.0f s of sound, %.2f of real time, the end takes %.0f ms (longest %.0f), memory %.0f MB", all / 1000, spent / all, last.sorted()[last.count / 2], last.max()!, Memory.footprintMB()))
+case "once":            // once <manifest> <out>: every recording read in one go
+    let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    let engine = SpeechEngine(), ready = DispatchSemaphore(value: 0)
+    engine.onState = { if $0 == .ready { ready.signal() } }
+    var with = Settings(); with.hardware = ProcessInfo.processInfo.environment["HARDWARE"].flatMap(Hardware.init) ?? .auto
+    engine.prepare(with); ready.wait()
+    struct Row: Codable { let cond: String, path: String, ref: String, hyp: String, conf: Float, ms: Double, dur: Double, words: [LiveTranscript.Word] }
+    var rows: [Row] = []
+    for it in items {
+        let x = load(it.path)
+        rows.append(try engine.thread.sync {
+            let b = SoundBuffer(), t = LiveTranscript(recognizer: engine.engineForChecks!, sound: b); b.append(x)
+            let s = nowMs(), w = try t.pass(to: x.count, final: true)
+            return Row(cond: it.cond, path: it.path, ref: it.ref, hyp: Polish.text(w), conf: w.isEmpty ? 0 : w.reduce(0) { $0 + $1.confidence } / Float(w.count), ms: nowMs() - s, dur: it.dur, words: w)
+        })
+    }
+    try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: args[3]))
+    exit(0)
 case "long":
     // Long talks made of many clips. Grows them like a live recording (0.7 s at a time) and writes the results for scoring.
     let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
@@ -625,6 +708,7 @@ case "volume": LearnCheck.volume()
 case "voice": try VoiceCheck.run(args.count > 2 && args[2] == "2" ? 2 : 1)
 case "own": try ownCheck(args[2], args[3], args[4])
 case "own-live": try ownLive(args[2], args[3], args.count > 4); exit(0)
+case "loud": try loudLive(args[2], args[3], args[4]); exit(0)
 case "mine", "talk":
     // mine | talk <wav> <language> <text file> …
     func ready(_ s: Settings) -> SpeechEngine {

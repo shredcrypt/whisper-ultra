@@ -43,8 +43,10 @@ public struct VoiceProfile: Codable, Equatable, Sendable {
     public func likeness(_ v: [Float]) -> Float { means.map { VoiceEar.alike($0, v) }.max() ?? 0 }
 
     /// Learns from one dictation: `heard` is everybody in it. `confirmed`: the owner said that something left out was them.
-    /// Returns true when something changed.
-    public mutating func learn(_ heard: [Sample], confirmed: Bool = false) -> Bool {
+    /// `loud`: with music or a crowd around, which could be what was heard. Returns true when something changed.
+    public mutating func learn(_ heard: [Sample], confirmed: Bool = false, loud: Bool = false) -> Bool {
+        // The singer must not become the owner: there it teaches only what surely sounds like them already.
+        if loud, confirmed || !isKnown { return false }
         // The owner wants their words back, but which of several voices is theirs, nobody said.
         if confirmed, heard.count != 1 { return false }
         let good = heard.filter { $0.voice.count == VoiceEar.size && $0.seconds >= (confirmed ? 1 : 2) }
@@ -55,7 +57,7 @@ public struct VoiceProfile: Codable, Equatable, Sendable {
                 let l = likeness($0.voice)
                 // A whisper is far from the normal voice until a few were heard. Nobody else can whisper into this microphone from afar.
                 guard heard.count == 1 else { return false }      // somebody else's words could be among it
-                return l >= Self.sure || ($0.whispered && $0.seconds >= 3 && l >= 0.22)
+                return l >= Self.sure || (!loud && $0.whispered && $0.seconds >= 3 && l >= 0.22)
             }
             guard !own.isEmpty else { return false }
             samples += own.map { var s = $0; if confirmed, likeness(s.voice) < Self.sure { s.confirmed = true }; return s }
@@ -120,6 +122,12 @@ public final class WhoSpeaks {
     private var spared: [Range<Int>] = []                   // of these: the owner after all
     private(set) var caught: [Range<Int>] = []              // or somebody else after all
     public private(set) var readTo = 0
+    private var levels: [Float] = []                        // how loud each 20 ms is, dB; digital silence is left out
+    private var leveled = 0
+    /// Next to a motor or in a loud place even the owner sounds little like themselves (0.26–0.36, strangers 0.11 at most). So the less the
+    /// voice stands out from the noise, the less alike somebody has to sound before they are left out.
+    private(set) var limit: Float = 1
+    public static func limit(standsOut dB: Float) -> Float { dB >= 15 ? 1 : dB <= 13 ? 0.15 : 0.15 + (dB - 13) / 2 * 0.21 }
     let profile: VoiceProfile
     public init(_ profile: VoiceProfile) { self.profile = profile }
 
@@ -164,7 +172,18 @@ public final class WhoSpeaks {
         for i in counted.indices where counted[i] { alone[first + i] = true }
         for c in from..<count { cells[c] = new[c - first] }
         readTo = end
+        measure(sound, count)
         try listenAgain(sound, end, ear, last: last)
+    }
+    private func measure(_ sound: SoundBuffer, _ count: Int) {
+        guard count > leveled else { return }
+        let x = sound.copy(leveled * Self.cell, count * Self.cell, whole: true); leveled = count
+        x.withUnsafeBufferPointer { p in
+            for i in 0..<(x.count / Self.cell) { let r = Loudness.rms(p.baseAddress! + i * Self.cell, Self.cell); if r > 1e-5 { levels.append(20 * log10(r)) } }
+        }
+        guard levels.count >= 25 else { return }
+        let s = levels.sorted()
+        limit = Self.limit(standsOut: s[s.count * 9 / 10] - s[s.count / 10])
     }
     /// Two people can pass for one voice. So every stretch is also judged by itself: one that would be left out stays when it sounds
     /// like the owner, and one that passed for the owner goes when it surely doesn't. Unless it is the `last` look, a stretch that is
@@ -191,8 +210,8 @@ public final class WhoSpeaks {
                     let v = try ear.voice(in: sound.copy(piece.lowerBound * Self.cell, min(end, piece.upperBound * Self.cell), whole: true))
                     j = Judged(cells: piece, likeness: profile.likeness(v.numbers), voiced: v.voiced); judged.append(j)
                 }
-                if kind { if j.likeness >= 0.2 { spared.append(piece) } }
-                else if j.voiced >= 0.6, !whispers(piece), j.likeness < (piece.count < 100 ? 0.08 : piece.count < 150 ? 0.15 : 0.2) { caught.append(piece) }
+                if kind { if j.likeness >= min(0.2, limit) { spared.append(piece) } }
+                else if j.voiced >= 0.6, !whispers(piece), j.likeness < min(limit, piece.count < 100 ? 0.08 : piece.count < 150 ? 0.15 : 0.2) { caught.append(piece) }
             }
             c = stop
         }
@@ -222,7 +241,8 @@ public final class WhoSpeaks {
     }
 
     /// The more was heard of a voice, the surer a low likeness means somebody else.
-    public static func isOther(_ likeness: Float, seconds: Double, voiced: Float) -> Bool {
+    public static func isOther(_ likeness: Float, seconds: Double, voiced: Float, limit: Float = 1) -> Bool {
+        guard likeness < limit else { return false }
         // A whisper, or a voice lost in noise, could be the owner.
         guard voiced >= 0.6 else { return voiced >= 0.5 && seconds >= 4 && likeness < 0.15 }
         switch seconds {
@@ -236,9 +256,9 @@ public final class WhoSpeaks {
     func strangers() -> UInt32 {
         guard profile.isKnown else { return 0 }
         var out: UInt32 = 0
-        for (i, v) in voices.enumerated() where v.seconds > 0 && Self.isOther(profile.likeness(v.mean), seconds: v.seconds, voiced: v.tone) { out |= 1 << UInt32(i) }
+        for (i, v) in voices.enumerated() where v.seconds > 0 && Self.isOther(profile.likeness(v.mean), seconds: v.seconds, voiced: v.tone, limit: limit) { out |= 1 << UInt32(i) }
         // Too short to judge by itself, but it sounds like somebody who was already found to be a stranger.
-        for (i, v) in voices.enumerated() where out & (1 << UInt32(i)) == 0 && v.seconds > 0.4 && v.seconds < 3 && profile.likeness(v.mean) < 0.3 {
+        for (i, v) in voices.enumerated() where out & (1 << UInt32(i)) == 0 && v.seconds > 0.4 && v.seconds < 3 && profile.likeness(v.mean) < min(0.3, limit) {
             let near = voices.indices.filter { out & (1 << UInt32($0)) != 0 }.map { VoiceEar.alike(voices[$0].mean, v.mean) }.max() ?? 0
             if near > 0.45 { out |= 1 << UInt32(i) }
         }

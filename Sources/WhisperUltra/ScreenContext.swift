@@ -149,6 +149,9 @@ import WhisperUltraKit
         return copyString(element, kAXValueAttribute as CFString)
     }
 
+    /// Where the cursor stands in it.
+    nonisolated static func cursor(in element: AXUIElement) -> Int? { copyRange(element, kAXSelectedTextRangeAttribute as CFString).map { $0.location + $0.length } }
+
     private static func copyElement(_ el: AXUIElement, _ attr: CFString) -> AXUIElement? {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr, &ref) == .success, let ref else { return nil }
@@ -162,7 +165,7 @@ import WhisperUltraKit
         return s
     }
 
-    private static func copyRange(_ el: AXUIElement, _ attr: CFString) -> CFRange? {
+    nonisolated private static func copyRange(_ el: AXUIElement, _ attr: CFString) -> CFRange? {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr, &ref) == .success, let ref else { return nil }
         guard CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }

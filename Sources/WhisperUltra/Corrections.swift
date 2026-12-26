@@ -47,7 +47,9 @@ extension AppState {
         } else { learn(id) }
     }
     private func voiceNote(_ h: HistoryItem) -> VoiceNote {
-        VoiceNote(id: h.id, date: h.date, seconds: h.seconds, text: h.heard ?? h.text, raw: [], language: settings.language, model: settings.model.rawValue)
+        var n = VoiceNote(id: h.id, date: h.date, seconds: h.seconds, text: h.heard ?? h.text, raw: [], language: settings.language, model: settings.model.rawValue)
+        n.others = h.others; n.guest = h.guest
+        return n
     }
     private func forget(_ id: UUID) {
         guard let i = history.firstIndex(where: { $0.id == id }), let l = history[i].learned, !l.isEmpty else { return }
@@ -61,12 +63,21 @@ extension AppState {
         fixed[id] = "Saved. The dictionary is as it was before."
     }
     /// The text was changed in the app it was typed into. Only what was heard wrong counts, not what was merely reworded.
-    func edited(_ id: UUID, _ pasted: String, _ now: String) {
+    /// `early`: the cursor left the word he changed, but he may go on with the sentence. What is found then is learned at once; that nothing
+    /// was found is only said when he is done.
+    func edited(_ id: UUID, _ pasted: String, _ now: String, early: Bool = false) {
+        guard handled[id] != now else { return }
         guard settings.autoLearn, drafts[id] == nil, let i = history.firstIndex(where: { $0.id == id }), history[i].guest != true, history[i].meant == nil || history[i].fromEdit == true else { return }
         let e = Learning.edit(pasted, now, terms: settings.dictionary.map(\.term))
         let back = takeBack(e)
         if e.meant == nil, e.words.isEmpty {
-            guard history[i].fromEdit == true else { Log.write("dictionary: an edit in the text only reworded it"); return }
+            if early { return }
+            handled[id] = now
+            guard history[i].fromEdit == true else {
+                Log.write("dictionary: an edit in the text only reworded it")
+                if Learning.reworded(pasted, now), saidAbout[id] == nil { saidAbout[id] = []; tell("That looks like rewording, so nothing was learned.") }
+                return
+            }
             // Changed back again.
             forget(id); history[i].meant = nil; history[i].fromEdit = nil; history[i].learned = []; History.save(history)
             let note = voiceNote(history[i])
@@ -74,6 +85,7 @@ extension AppState {
             fixed[id] = nil; countVoices()
             return
         }
+        handled[id] = now
         forget(id)
         history[i].meant = e.meant ?? history[i].text; history[i].fromEdit = true; history[i].learned = nil
         fixed[id] = nil
@@ -133,7 +145,7 @@ extension AppState {
         // He is looking at the other app, not at the history.
         if let edit {
             let noted = edit.swaps.filter { s in !quiet.contains(s.meant) && !got.contains { $0.term.caseInsensitiveCompare(s.meant) == .orderedSame || $0.aliases.contains { $0.localizedCaseInsensitiveContains(s.heard) } } }
-            let news = got.map { Self.describe([$0]) } + (full ? ["Your dictionary is full, so the new word was not added."] : noted.prefix(2).map { "Noted: “\($0.meant)”, not “\($0.heard)”." })
+            let news = got.map { Self.describe([$0]) } + (full ? ["Your dictionary is full, so the new word was not added."] : noted.prefix(2).map { "Noted: “\($0.meant)”, not “\($0.heard)”." + (waits ? " Fix it once more and it will be replaced from then on." : "") })
             // He may go on fixing the same sentence: each thing is said once.
             let fresh = news.filter { !saidAbout[id, default: []].contains($0) }
             saidAbout[id, default: []].formUnion(news)
@@ -192,7 +204,7 @@ extension AppState {
 
     func delete(_ id: UUID) {
         if playing == id { stopPlaying() }
-        drafts[id] = nil; fixed[id] = nil; saidAbout[id] = nil
+        drafts[id] = nil; fixed[id] = nil; saidAbout[id] = nil; handled[id] = nil
         if leftOut?.id == id { leftOut = nil }
         history.removeAll { $0.id == id }
         History.save(history)

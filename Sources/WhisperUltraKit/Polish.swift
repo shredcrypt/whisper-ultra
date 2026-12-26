@@ -25,16 +25,6 @@ public final class Polish {
     private let lock = NSLock()
     private var seen: [String: (score: Double, term: String)?] = [:]    // the preview asks about the same words again and again
 
-    /// Words that are legitimately doubled in natural English ("had had", "that that", "her her", "in in", "on on", "go go go", etc.).
-    private static let validDoubles: Set<String> = [
-        "had", "that", "is", "was", "will", "do", "can", "bye", "no", "yes", "yeah",
-        "her", "him", "his", "in", "on", "up", "out", "go", "there", "here",
-        "very", "so", "too", "really", "ha", "oh", "ok", "okay", "blah", "yada", "wait", "stop", "bang", "boom",
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
-        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "billion"
-    ]
-
     /// Function words (pronouns, auxiliaries, prepositions, particles, determiners, conjunctions) that must never be
     /// glued together with an adjacent spoken word into a single-word identifier or acronym ("I am" != IAM, "is empty" != isEmpty, "sign up" != SignUp).
     private static let noJoinFunctionWords: Set<String> = [
@@ -90,6 +80,7 @@ public final class Polish {
         if ["am", "pm", "a.m", "p.m", "o'clock", "o’clock"].contains(w) { return .clock }
         return nil
     }
+    static func isNumber(_ word: String) -> Bool { kind(word) == .number }
     /// A day, a month, a time or a number.
     static func isPlan(_ word: String) -> Bool { kind(word) != nil }
     private static func isName(_ word: String) -> Bool {
@@ -153,6 +144,12 @@ public final class Polish {
     /// Natural inline self-correction phrases handled when `smartEdits` is enabled.
     private static let inlineCorrections: [[String]] = [
         ["wait", "no"], ["no", "wait"], ["actually", "no"], ["sorry", "no"], ["oops", "no"], ["or", "rather"]
+    ]
+    /// These also mean other things ("I mean, it's great", "two dogs, no cats"), so they only swap a time, day or number for another one,
+    /// or a name for another name, and only when nothing else follows: "at five, I mean six", "to Bob, no, Alice".
+    private static let softCorrections: [[String]] = [
+        ["no", "make", "that"], ["no", "make", "it"], ["no", "i", "mean"], ["no", "i", "meant"], ["sorry", "i", "mean"], ["sorry", "i", "meant"], ["or", "actually"], ["i", "mean"], ["i", "meant"],
+        ["actually", "make", "that"], ["actually", "make", "it"], ["make", "that"], ["actually"], ["sorry"], ["no"]
     ]
     /// Natural sentence-level self-correction phrases handled when `smartEdits` is enabled.
     private static let sentenceCorrections: [[String]] = [
@@ -229,7 +226,7 @@ public final class Polish {
         if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.run(words) }
         var w = obeyCue(words)
         w = dropFillers(w)
-        if smartEdits { w = dropStutters(w) }
+        if smartEdits { w = Repeats.run(w) }
         w = spell(w)
         if digits { w = Numbers.run(w) }
         if !snippets.isEmpty { w = expandSnippets(w) }
@@ -244,7 +241,7 @@ public final class Polish {
         // Doubled words that may have been meant ("much much better") are kept too; "I I" and "the the" are not worth a line.
         guard smartEdits else { return nil }
         let b = after.map { Self.bare($0.text) }
-        let gone = dropStutters(after).map { Self.bare($0.text) }.difference(from: b).removals
+        let gone = Repeats.run(after).map { Self.bare($0.text) }.difference(from: b).removals
         let meant = gone.contains { if case .remove(_, let w, _) = $0 { w.count >= 4 && !Self.smallWords.contains(w) } else { false } }
         return meant ? Self.text(words) : nil
     }
@@ -366,6 +363,17 @@ public final class Polish {
                     i = afterIdx + 1; raise = false
                     continue scan
                 }
+                for phrase in prevIsQuestion ? [] : Self.softCorrections where matchesPhrase(phrase, at: i) && apart(i, gap: 0.25) {
+                    let next = i + phrase.count
+                    guard next < words.count, !clause.contains(where: { ["not", "never"].contains(Self.bare($0)) || Self.bare($0).hasSuffix("n't") || Self.bare($0).hasSuffix("n’t") }) else { break }
+                    let repl = words[next..<(next + nextChunkCount(from: next, stopAtComma: true))].map(\.text)
+                    let plans = repl.allSatisfy { Self.kind($0) != nil }, names = repl.allSatisfy(Self.isName)
+                    guard (1...3).contains(repl.count), plans || names && phrase != ["actually"] && phrase != ["sorry"], clause.count > 1, let dropN = Self.replaces(clause, repl) else { break }
+                    out.removeLast(dropN)
+                    out.append(contentsOf: words[next..<(next + repl.count)])
+                    i = next + repl.count
+                    continue scan
+                }
                 // Anything else ("Sorry, no, I can't make it.") stays as it was said.
             }
 
@@ -395,58 +403,6 @@ public final class Polish {
             } else if w.text.last == ",", out.last?.text.last == "," {   // "I, um, think"
                 out[out.count - 1].text.removeLast()
             }
-        }
-        return out
-    }
-
-    // MARK: Stutter & accidental duplicate collapse
-
-    private func dropStutters(_ words: [Word]) -> [Word] {
-        guard words.count >= 2 else { return words }
-        // First pass: single-word stutters ("the the", "I I think", "for for") while keeping valid English doubles and never collapsing across commas.
-        var single: [Word] = []
-        single.reserveCapacity(words.count)
-        for w in words {
-            if let prev = single.last {
-                let prevEnd = prev.text.last ?? " "
-                let prevBare = Self.bare(prev.text), curBare = Self.bare(w.text)
-                // Keep repeated capitalized proper nouns ("Bora Bora", "Duran Duran"), while still collapsing stutters like "I I" or "The The".
-                let bothProperCaps = prev.text.first?.isUppercase == true && w.text.first?.isUppercase == true && !Self.stutterableCapWords.contains(prevBare)
-                if !",.?!;:".contains(prevEnd), !prevBare.isEmpty, prevBare == curBare, !Self.validDoubles.contains(prevBare), !bothProperCaps {
-                    // Keep the second word's ending punctuation and the first word's capitalization if it started a sentence.
-                    var merged = w
-                    if prev.text.first?.isUppercase == true, merged.text.first?.isLowercase == true {
-                        merged.text = Self.capitalised(merged.text)
-                    }
-                    merged.start = prev.start
-                    merged.confidence = max(prev.confidence, w.confidence)
-                    single[single.count - 1] = merged
-                    continue
-                }
-            }
-            single.append(w)
-        }
-        // Second pass: immediate 2-word stutters ("I think I think", "we need we need") without punctuation boundary between.
-        guard single.count >= 4 else { return single }
-        var out: [Word] = []
-        var i = 0
-        while i < single.count {
-            if i + 3 < single.count {
-                let a1 = Self.bare(single[i].text), a2 = Self.bare(single[i + 1].text)
-                let b1 = Self.bare(single[i + 2].text), b2 = Self.bare(single[i + 3].text)
-                let noStop = !",.?!;:".contains(single[i].text.last ?? " ") && !",.?!;:".contains(single[i + 1].text.last ?? " ")
-                if noStop, !a1.isEmpty, !a2.isEmpty, a1 == b1, a2 == b2, !Self.validDoubles.contains(a1) || !Self.validDoubles.contains(a2) {
-                    var w1 = single[i + 2], w2 = single[i + 3]
-                    if single[i].text.first?.isUppercase == true, w1.text.first?.isLowercase == true {
-                        w1.text = Self.capitalised(w1.text)
-                    }
-                    w1.start = single[i].start
-                    out.append(w1); out.append(w2)
-                    i += 4
-                    continue
-                }
-            }
-            out.append(single[i]); i += 1
         }
         return out
     }

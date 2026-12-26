@@ -168,6 +168,18 @@ enum LearnCheck {
         expect(late.count == 1 && late[0].id == a && late[0].text == "Ask Pamance now.", "two dictations in one box: the first one is mended later", "\(late)")
         expect(play("- one\n\n- Pemans\n", "- one\n- Pemans", 0, [(500, "- one\n\n- Pamance\n", false), (4500, "- one\n\n- Pamance\n", false)]) == ["- one\n\n- Pamance"], "a list that the box lays out in its own way is found")
         expect(play("- one\n\n- Pemans\n", "- one\n- Pemans", 0, [(4500, "- one\n\n- Pemans\n", false)]) == [], "and that alone is no edit")
+        // Learned as soon as the cursor leaves the word, not only when he has been still for long.
+        func early(_ box: String, at cursor: Int?) -> [EditTrail.Part] {
+            var t = EditTrail(); _ = t.add(a, "Ask Pemans now.", near: 0, in: "Ask Pemans now. ", at: 0)
+            _ = t.read(box, at: 1000, sent: false, cursor: { cursor }); return t.read(box, at: 1700, sent: false, cursor: { cursor })
+        }
+        expect(early("Ask Pamance now. ", at: 16).map(\.text) == ["Ask Pamance now."] && early("Ask Pamance now. ", at: 16)[0].early, "the cursor went to the end of the sentence: handed over within a second")
+        expect(early("Ask Pamance now. ", at: 11).isEmpty && early("Ask Pam now. ", at: 7).isEmpty, "the cursor is still in the word: he may not be done with it")
+        expect(early("Ask Pamance now. ", at: nil).isEmpty, "a box that does not tell where the cursor is: waits until he is done")
+        var w = EditTrail(); _ = w.add(a, "Ask Pemans now.", near: 0, in: "Ask Pemans now. ", at: 0)
+        var got: [Bool] = []; for t in stride(from: 1000.0, to: 6000, by: 400) { got += w.read("Ask Pamance now. ", at: t, sent: false, cursor: { 16 }).map(\.early) }
+        expect(got == [true, false], "said once early and once when he is done", "\(got)")
+        expect(Learning.reworded("Meet on Monday.", "Meet on Tuesday.") && !Learning.reworded("Meet on Monday.", "Let us meet on Monday, please."), "words he only added are not taken for a swap")
         let big = String(repeating: "word ", count: 40_000); var u = EditTrail(); _ = u.add(a, "Ask Pemans", near: 0, in: "Ask Pemans " + big, at: 0)
         let s = nowMs(); _ = u.read("Ask Pamance " + big, at: 500, sent: false); expect(nowMs() - s < 60, "a very long box is compared quickly", "\(nowMs() - s) ms")
     }
