@@ -10,7 +10,7 @@ import SwiftUI
     var levels = [Float](repeating: 0, count: OverlayModel.bars)
     var locked = false
     var preview = true
-    var keyName = "right ⌥"
+    var keyName = ShortcutKey.rightOption.short
     var top = false
     var note: String?               // why it takes longer than usual
     static let bars = 28
@@ -70,7 +70,7 @@ struct OverlayView: View {
                 Bars(levels: model.levels, quiet: model.phase != .listening || still)
                     .frame(width: CGFloat(OverlayModel.bars) * 4, height: 22)
                 if model.locked {
-                    Text("Tap \(model.keyName) to finish").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(L("Tap {1} to finish", model.keyName)).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 6)
@@ -181,7 +181,7 @@ struct Bars: View {
         model.reset(); show(.message(text))
         let w = DispatchWorkItem { [weak self] in self?.close() }
         hide = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, max(2, Double(text.count) * 0.065)), execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, max(2, Double(text.count) * (LiveTranscript.isSpaceless(text) ? 0.17 : 0.065))), execute: w)
     }
     func close() { hide?.cancel(); hide = nil; model.phase = .hidden; model.reset(); panel.orderOut(nil) }
 }

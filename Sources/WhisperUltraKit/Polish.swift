@@ -11,6 +11,7 @@ public final class Polish {
     private struct SnippetRule { let triggerWords: [String]; let expansion: String }
 
     private let keys: [Key]
+    private let han: Chinese.Names?
     private let exact: [String: ExactEntry]
     private let longest: Int
     private let fillers: Set<String>
@@ -19,6 +20,7 @@ public final class Polish {
     private let digits: Bool
     private let lists: Bool
     private let snippets: [SnippetRule]
+    private let insideSnippets: [(trigger: [Character], expansion: String)]
     private let english: Bool
     private let otherLanguage: Polish?               // with "Automatic": what is used when the text is not English
     private let maxSnippetWords: Int
@@ -183,6 +185,7 @@ public final class Polish {
                 keys.append(Key(term: e.term, key: Array(k), words: form.split(separator: " ").map { Self.key(String($0)) }, sounds: Self.sounds(k)))
             }
         }
+        han = Chinese.Names(settings.dictionary)
         self.exact = exact; self.keys = keys; self.longest = min(8, longest + 1)
         var f: Set<String> = []
         if settings.removeFillers {
@@ -204,10 +207,13 @@ public final class Polish {
 
         let parsedSnippets: [SnippetRule] = settings.snippets.compactMap { s in
             let w = s.trigger.split(whereSeparator: \.isWhitespace).map { Self.bare(String($0)) }.filter { !$0.isEmpty }
-            guard !w.isEmpty, !s.expansion.isEmpty else { return nil }
+            guard !w.isEmpty, !s.expansion.isEmpty, !s.trigger.contains(where: LiveTranscript.isSpaceless) else { return nil }
             return SnippetRule(triggerWords: w, expansion: s.expansion)
         }.sorted { $0.triggerWords.count > $1.triggerWords.count }
         snippets = parsedSnippets
+        insideSnippets = settings.snippets.filter { $0.trigger.contains(where: LiveTranscript.isSpaceless) && !$0.expansion.isEmpty }
+            .map { (trigger: $0.trigger.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }.map { $0 }, expansion: $0.expansion) }
+            .filter { !$0.trigger.isEmpty }.sorted { $0.trigger.count > $1.trigger.count }
         maxSnippetWords = min(10, parsedSnippets.map(\.triggerWords.count).max() ?? 0)
     }
 
@@ -224,12 +230,15 @@ public final class Polish {
 
     public func run(_ words: [Word]) -> [Word] {
         if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.run(words) }
-        var w = obeyCue(words)
+        var w = obeyCue(han.map { h in words.map { var x = $0; x.text = h.spell(x.text); return x } } ?? words)
         w = dropFillers(w)
+        if !fillers.isEmpty, w.contains(where: { $0.text.contains("呃") || $0.text.contains("額") || $0.text.contains("额") }) {
+            w = w.compactMap { var x = $0; x.text = Chinese.withoutHesitation(x.text); return x.text.contains { !$0.isPunctuation && !$0.isWhitespace } || $0.text == x.text ? x : nil }
+        }
         if smartEdits { w = Repeats.run(w) }
         w = spell(w)
         if digits { w = Numbers.run(w) }
-        if !snippets.isEmpty { w = expandSnippets(w) }
+        if !snippets.isEmpty || !insideSnippets.isEmpty { w = expandSnippets(w) }
         return w
     }
 
@@ -409,7 +418,48 @@ public final class Polish {
 
     // MARK: Voice snippets
 
-    private func expandSnippets(_ words: [Word]) -> [Word] {
+    /// Chinese and Japanese are written without spaces, so there a trigger is looked for inside the text: "請寄到插入我的信箱。"
+    private func expandInside(_ all: [Word]) -> [Word] {
+        guard !insideSnippets.isEmpty, all.contains(where: { $0.text.contains(where: LiveTranscript.isSpaceless) }) else { return all }
+        let flat = all.enumerated().flatMap { w, x in x.text.enumerated().map { (w: w, at: $0, c: $1) } }
+        /// The place behind the trigger when it starts here. A short pause inside it may have become a comma.
+        func end(of trigger: [Character], from i: Int) -> Int? {
+            var k = i
+            for (n, t) in trigger.enumerated() {
+                if n > 0 { while k < flat.count, "，、,".contains(flat[k].c) { k += 1 } }
+                guard k < flat.count, flat[k].c.lowercased() == String(t) else { return nil }
+                k += 1
+            }
+            // Never a part of an English word.
+            func sameWord(_ i: Int) -> Bool { i > 0 && i < flat.count && flat[i - 1].w == flat[i].w && [flat[i - 1].c, flat[i].c].allSatisfy { ($0.isLetter || $0.isNumber) && !LiveTranscript.isSpaceless($0) } }
+            return sameWord(i) || sameWord(k) ? nil : k
+        }
+        var found: [(from: Int, to: Int, text: String)] = [], i = 0
+        while i < flat.count {
+            if let hit = insideSnippets.lazy.compactMap({ r in end(of: r.trigger, from: i).map { (i, $0, r.expansion) } }).first { found.append(hit); i = hit.1 } else { i += 1 }
+        }
+        var words = all
+        for f in found.reversed() {
+            let (a, b) = (flat[f.from], flat[f.to - 1])
+            var tail = String(words[b.w].text.dropFirst(b.at + 1))
+            // The text to insert brings its own mark.
+            let marks = ".?!,:;。？！，：；"
+            if let l = f.text.last, let t = tail.first, marks.contains(l), marks.contains(t) { tail.removeFirst() }
+            var new: [String] = []
+            for (n, piece) in ([String(words[a.w].text.prefix(a.at))] + [f.text] + [tail]).enumerated() where !piece.isEmpty {
+                let parts = n == 1 ? piece.split(separator: " ", omittingEmptySubsequences: false).map(String.init) : [piece]
+                if let l = new.last?.last, let c = parts[0].first, LiveTranscript.isSpaceless(l) && (LiveTranscript.isSpaceless(c) || !l.isLetter) || (n == 2 && !c.isLetter && !c.isNumber) {
+                    new[new.count - 1] += parts[0]; new += parts.dropFirst()
+                } else { new += parts }
+            }
+            let start = words[a.w].start, end = words[b.w].end
+            words.replaceSubrange(a.w...b.w, with: new.map { Word(text: $0, start: start, end: end, confidence: 1) })
+        }
+        return words
+    }
+
+    private func expandSnippets(_ all: [Word]) -> [Word] {
+        let words = expandInside(all)
         guard !snippets.isEmpty, maxSnippetWords > 0 else { return words }
         var out: [Word] = []
         var i = 0

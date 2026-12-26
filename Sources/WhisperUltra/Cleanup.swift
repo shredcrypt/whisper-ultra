@@ -11,9 +11,9 @@ enum Cleanup {
     static var problem: String? {
         switch SystemLanguageModel.default.availability {
         case .available: nil
-        case .unavailable(.appleIntelligenceNotEnabled): "Turn on Apple Intelligence in System Settings to use this."
-        case .unavailable(.modelNotReady): "Apple Intelligence is still downloading its model."
-        default: "This Mac can't run Apple's text model."
+        case .unavailable(.appleIntelligenceNotEnabled): L("Turn on Apple Intelligence in System Settings to use this.")
+        case .unavailable(.modelNotReady): L("Apple Intelligence is still downloading its model.")
+        default: L("This Mac can't run Apple's text model.")
         }
     }
     static func run(_ text: String, _ s: Settings) async -> String? {

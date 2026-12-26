@@ -14,7 +14,7 @@ import SwiftUI
     @ObservationIgnored private var asking = false
 
     func look(again: Bool = false) {
-        guard let running = Self.running else { return }
+        guard let running = Self.running, state != .updating else { return }
         let installed = (try? Data(contentsOf: Self.bundle.appendingPathComponent("Contents/Info.plist"))).flatMap { Version.Info(plist: $0) }
         if let installed, installed != running { state = .reopen; return }
         if let online { state = Version.state(running: running, installed: installed, online: online) }
@@ -23,12 +23,32 @@ import SwiftUI
         guard !asking else { return }
         asking = true; if online == nil || again { state = .checking }
         Task {
-            let o = await Version.fetch()
+            let o = await Version.fetch(isRelease: Self.isRelease)
             online = o; askedAt = Date(); asking = false
             state = Version.state(running: running, installed: installed, online: o)
         }
     }
 
+    /// A copy from the releases can be replaced by the next one. One that was built on this Mac is built again, which the page explains.
+    static let isRelease = Bundle.main.infoDictionary?["WhisperUltraRelease"] as? Bool == true
+    /// The same script that installed it: downloads the new version, checks who signed it and puts it in place. This copy stays open until "Reopen".
+    func update() {
+        guard Self.isRelease, let script = Bundle.main.url(forResource: "get", withExtension: "sh") else { NSWorkspace.shared.open(Version.page); return }
+        let p = Process(), said = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh"); p.arguments = ["-f", script.path, "--update", Self.bundle.path]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = said
+        state = .updating
+        p.terminationHandler = { p in
+            let why = String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let me = AppState.shared.version
+                Log.write("version: update \(p.terminationStatus == 0 ? "installed" : "failed: \(why)")")
+                me.state = .checking
+                if p.terminationStatus == 0 { me.look() } else { me.state = .failed(why) }
+            } }
+        }
+        do { try p.run() } catch { Log.write("version: update could not start: \(error)"); state = .failed("") }
+    }
     /// Waits until this copy has closed, then opens the one in Applications with its window.
     func reopen() {
         do { try Self.reopener(pid: getpid(), app: Self.bundle.path).run() }
@@ -51,17 +71,21 @@ struct VersionLine: View {
     var body: some View {
         HStack(spacing: 8) {
             switch check.state {
-            case .checking: Text("Checking the version…").foregroundStyle(.secondary)
-            case .latest(let v): Label("Latest version (\(v))", systemImage: "checkmark.circle.fill").foregroundStyle(green)
+            case .checking: Text(L("Checking the version…")).foregroundStyle(.secondary)
+            case .latest(let v): Label(L("Latest version ({1})", v), systemImage: "checkmark.circle.fill").foregroundStyle(green)
             case .reopen:
-                Label("Not the latest version: the new one is installed, but the old one is still open", systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
-                Button("Reopen") { check.reopen() }
+                Label(L("Not the latest version: the new one is installed, but the old one is still open"), systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
+                Button(L("Reopen")) { check.reopen() }
             case .outdated(let have, let new):
-                Label("Not the latest version: you have \(have), \(new) is out", systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
-                Button("How to update") { NSWorkspace.shared.open(Version.page) }
+                Label(L("Not the latest version: you have {1}, {2} is out", have, new), systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
+                Button(VersionCheck.isRelease ? L("Update") : L("How to update")) { check.update() }
+            case .updating: ProgressView().controlSize(.mini); Text(L("Downloading the new version…")).foregroundStyle(.secondary)
+            case .failed(let why):
+                Label(why.hasPrefix("This account may not") ? L("This account may not change apps on this Mac. Ask whoever manages it to open Whisper Ultra and update it") : L("The update did not work. Check the internet connection and the free space on this Mac"), systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
+                Button(L("Try Again")) { check.update() }
             case .unknown(let have, let why):
-                Text("Version \(have). Couldn't check for a newer one: \(why)").foregroundStyle(.secondary)
-                Button("Try Again") { check.look(again: true) }
+                Text(L("Version {1}. Couldn't check for a newer one: {2}", have, L(why))).foregroundStyle(.secondary)
+                Button(L("Try Again")) { check.look(again: true) }
             }
         }
         .font(.callout.weight(.medium)).controlSize(.small)

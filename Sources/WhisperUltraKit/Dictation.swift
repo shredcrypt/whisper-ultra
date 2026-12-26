@@ -66,7 +66,7 @@ public final class Dictation: @unchecked Sendable {
         var noiseFloor: Float = 0, voicePeak: Float = 0
         var recentLevels: [Float] = [], levelFrames = 0
         var polish: Polish, language: String, cleanMode: Bool, cutOff = false
-        var contextID: UUID?, screen: [String] = []
+        var contextID: UUID?, screen: [String] = [], own: [String] = []
         var follower: OwnVoice.Follower?
         var filter: VoiceFilter.Run?, filtered: LiveTranscript?     // where it is loud: only the owner's voice, and what is read from it
         /// Leaves out what is known to come from somebody else. Speech thread only; small changes at the edges are not worth another pass.
@@ -95,6 +95,7 @@ public final class Dictation: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var micOff: DispatchWorkItem?
     private var before: [Float] = []               // the last 0.3 s while no dictation is running
+    private var own: [String] = []                 // see `OwnWords`
     private var levelSent = 0.0, levelPeak: Float = 0
     private var micOn = false
     /// Read by the keyboard thread: is Escape ours right now?
@@ -119,6 +120,8 @@ public final class Dictation: @unchecked Sendable {
             }
         }
     }
+    /// The names and unusual words this person says again and again.
+    public func listen(for words: [String]) { queue.async { [self] in own = words } }
     /// When `keepMicReady < 0` ("Always"), keeps the microphone running with a rolling 0.4 s pre-roll even before the first press.
     public func keepWarmIfNeeded() {
         queue.async { [self] in
@@ -200,6 +203,7 @@ public final class Dictation: @unchecked Sendable {
 
     private func begin(_ t: Double, test: Bool) {
         let s = Session(pressed: t, polish: polish, language: settings.language, cleanMode: settings.removeFillers, test: test)
+        s.own = own
         session = s
         isActive.store(true, ordering: .relaxed)
         micOff?.cancel(); micOff = nil
@@ -253,8 +257,8 @@ public final class Dictation: @unchecked Sendable {
     private var notReady: String {
         switch engine.state {
         case .failed(let why): why
-        case .downloading(let p): "The speech model is still downloading (\(Int(p * 100))%). Try again when it is done."
-        default: "The speech model is not ready yet. Try again in a moment."
+        case .downloading(let p): L("The speech model is still downloading ({1}%). Try again when it is done.", Int(p * 100))
+        default: later("The speech model is not ready yet. Try again in a moment.")
         }
     }
 
@@ -323,7 +327,7 @@ public final class Dictation: @unchecked Sendable {
             Log.write("microphone: silent, no signal at all for 1.8 s")
             mic.renew(); micOn = false                  // the next try opens it afresh
             end(s)
-            emit(.problem("The microphone is not sending any sound. Check that it isn't muted, and that Whisper Ultra may use it in System Settings → Privacy & Security → Microphone."), s)
+            emit(.problem(later("The microphone is not sending any sound. Check that it isn't muted, and that Whisper Ultra may use it in System Settings → Privacy & Security → Microphone.")), s)
             return
         }
         s.follower?.look(to: s.sound.count, new: 24_000)
@@ -351,13 +355,13 @@ public final class Dictation: @unchecked Sendable {
             if s.filtered == nil, let r = engine.recognizer {
                 s.filtered = LiveTranscript(recognizer: r, sound: f.clean, language: s.language, cleanMode: s.cleanMode)
             }
-            s.filtered?.hints = engine.hints(set, screen: screen)
+            s.filtered?.hints = engine.hints(set, screen: screen, own: s.own)
             return s.filtered
         }
         if s.transcript == nil, let r = engine.recognizer {
             s.transcript = LiveTranscript(recognizer: r, sound: s.sound, language: s.language, cleanMode: s.cleanMode)
         }
-        s.transcript?.hints = engine.hints(set, screen: screen)
+        s.transcript?.hints = engine.hints(set, screen: screen, own: s.own)
         return s.transcript
     }
 
@@ -397,7 +401,7 @@ public final class Dictation: @unchecked Sendable {
                     emit(e, s)
                 }
             }
-            var missing = cutOff ? "The microphone was disconnected, so anything you said after that is missing." : nil
+            var missing = cutOff ? later("The microphone was disconnected, so anything you said after that is missing.") : nil
             if n == 0 { deliver(missing.map { .problem($0) } ?? .nothingHeard()); return }
             if set.rawAudio {
                 let ready = nowMs()
@@ -409,7 +413,7 @@ public final class Dictation: @unchecked Sendable {
             let early = head.map { !$0.abort.load(ordering: .relaxed) && s.filter?.isOn == true && s.filtered?.isRead(to: $0.at) == true } == true
             let clean = early || s.filter?.finish(to: n) == true
             if engine.recognizer == nil, engine.state == .asleep || engine.state == .missing, SpeechEngine.isDownloaded(set.model) { engine.load(set) }
-            guard let t = transcript(s, set, screen, clean: clean) else { deliver(.problem(notReady), wordless: "The speech model was not ready"); return }
+            guard let t = transcript(s, set, screen, clean: clean) else { deliver(.problem(notReady), wordless: later("The speech model was not ready")); return }
             let verdict = clean ? nil : s.follower?.final()         // the filter has left out everybody else already
             if let verdict { s.leaveOut(verdict) }
             let start = nowMs(), reused = head.map { t.isRead(to: $0.at) && !$0.abort.load(ordering: .relaxed) } == true || t.isComplete(at: n)
@@ -417,8 +421,8 @@ public final class Dictation: @unchecked Sendable {
             if !reused {
                 do { words = try t.pass(to: n, final: true); engine.markUsed() } catch {
                     Log.write("dictation: the last pass failed (\(error)), \(words.count) words from the preview")
-                    if words.isEmpty { deliver(.problem("Something went wrong while listening. Please say it again."), wordless: "Something went wrong"); return }
-                    missing = missing ?? "Something went wrong at the end, so the last words may be missing."
+                    if words.isEmpty { deliver(.problem(later("Something went wrong while listening. Please say it again.")), wordless: later("Something went wrong")); return }
+                    missing = missing ?? later("Something went wrong at the end, so the last words may be missing.")
                 }
             }
             // It is loud and the owner is hardly in it: whatever was read is a song or somebody else.
@@ -443,19 +447,19 @@ public final class Dictation: @unchecked Sendable {
                 if drowned {
                     var r = Result(text: text, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: false, sound: [], missing: missing, recording: keep ? s.sound : nil, raw: words, contextID: ctxID)
                     r.loud = true; r.others = seconds; r.whole = s.sound
-                    deliver(.drowned(text.isEmpty ? nil : r), wordless: text.isEmpty ? "Too loud to hear you" : nil, others: seconds); return
+                    deliver(.drowned(text.isEmpty ? nil : r), wordless: text.isEmpty ? later("Too loud to hear you") : nil, others: seconds); return
                 }
             }
             if others > 0 { Log.write(String(format: "voice: %.1f s of somebody else left out (last look %.0f ms)%@", others, s.follower?.took ?? 0, nobody ? ", nothing else was said" : "")) }
             if nobody {
                 var r = Result(text: text, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: false, sound: [], missing: missing, recording: keep ? s.sound : nil, raw: words, contextID: ctxID)
                 r.others = others; r.whole = s.sound
-                deliver(text.isEmpty ? .nothingHeard() : .stranger(r), wordless: text.isEmpty ? "No words heard" : nil); return
+                deliver(text.isEmpty ? .nothingHeard() : .stranger(r), wordless: text.isEmpty ? later("No words heard") : nil); return
             }
             if text.isEmpty {
-                if let missing { deliver(.problem(missing), wordless: "The microphone was disconnected"); return }
+                if let missing { deliver(.problem(missing), wordless: later("The microphone was disconnected")); return }
                 let cleared = heard.map { Result(text: $0, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: reused, sound: [], heard: nil, missing: nil, recording: keep ? s.sound : nil, raw: words, contextID: ctxID) }
-                deliver(.nothingHeard(cleared), wordless: cleared == nil ? "No words heard" : nil)
+                deliver(.nothingHeard(cleared), wordless: cleared == nil ? later("No words heard") : nil)
                 return
             }
             var r = Result(text: text, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: reused, sound: [], heard: heard, missing: missing, recording: keep ? s.sound : nil, raw: words, contextID: ctxID)
@@ -469,12 +473,12 @@ public final class Dictation: @unchecked Sendable {
     /// Reads a recording again, with everybody in it. `done` comes on the speech thread; nil when that is not possible now.
     public func readWhole(_ sound: [Float], done: @escaping @Sendable (String?) -> Void) {
         queue.async { [self] in
-            let set = settings, pol = polish
+            let set = settings, pol = polish, own = own
             engine.thread.run { [self] in
                 if engine.recognizer == nil, SpeechEngine.isDownloaded(set.model) { engine.load(set) }
                 guard let r = engine.recognizer else { done(nil); return }
                 let b = SoundBuffer(); b.append(sound)
-                let t = LiveTranscript(recognizer: r, sound: b, language: set.language, cleanMode: set.removeFillers, hints: engine.hints(set))
+                let t = LiveTranscript(recognizer: r, sound: b, language: set.language, cleanMode: set.removeFillers, hints: engine.hints(set, own: own))
                 guard let words = try? t.pass(to: b.count, final: true) else { done(nil); return }
                 engine.markUsed()
                 let p = pol.run(words)

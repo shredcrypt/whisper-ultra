@@ -42,7 +42,19 @@ public enum Learning {
             out.full = target.joined(separator: " ")
         }
         // The word list knows English only, so in any other language the pair is kept for later and nothing is guessed.
-        guard Polish.isEnglish(target, language: note.language) else { return out }
+        guard Polish.isEnglish(target, language: note.language) else {
+            let said = note.heardWords.map(\.text).joined()
+            // Chinese has no spaces: "王小明" typed on its own belongs to the place in the sentence that sounds like it.
+            if part == nil, let whole = Chinese.whole(meant, in: said) { out.full = whole }
+            let past = others.filter { $0.id != note.id }
+            if part == nil { for e in Chinese.lesson(heard: said, meant: out.full, past: past) {
+                // Only a rule that does what it says: another one may already use the same misheard word.
+                guard let good = safe(e, unlessSeenBefore: false, repeated: false, note: note, full: out.full, past: past, settings: settings, plus: out.entries) else { continue }
+                var s = settings; _ = s.mergeDictionary(out.entries + [good])
+                if Polish.text(Polish(settings: s).run(note.heardWords)).contains(good.term) { out.entries.append(good) }
+            } }
+            return out
+        }
 
         let written = " " + ContextPolish.tokenizeWords(note.text).joined(separator: " ") + " "
         let found = part.map { r in [Change(heard: Array(heard[r]), meant: wanted, before: r.lowerBound > 0 ? heard[r.lowerBound - 1] : nil, after: r.upperBound < heard.count ? heard[r.upperBound] : nil)].flatMap { shrink($0) } }

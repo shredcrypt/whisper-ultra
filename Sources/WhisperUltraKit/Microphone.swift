@@ -16,8 +16,8 @@ public final class Microphone {
         case none, status(String, OSStatus)
         public var errorDescription: String? {
             switch self {
-            case .none: "No microphone is connected."
-            case .status(let what, let code): "The microphone did not start (\(what), \(code))."
+            case .none: L("No microphone is connected.")
+            case .status(let what, let code): L("The microphone did not start ({1}, {2}).", what, code)
             }
         }
     }

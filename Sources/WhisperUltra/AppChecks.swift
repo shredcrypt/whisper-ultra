@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor enum AppChecks {
     static func run(_ args: [String]) {
         NSApplication.shared.setActivationPolicy(.prohibited); OverlayWindow.onScreen = false
-        if args.contains("--check-version") { version() } else if args.contains("--check-paste") { paste() } else if args.contains("--check-history") { history() } else { pictures(URL(fileURLWithPath: args.last!)) }
+        if args.contains("--check-version") { version() } else if args.contains("--check-paste") { paste() } else if args.contains("--check-history") { history() } else { pictures(URL(fileURLWithPath: args.first { !$0.hasPrefix("-") && $0 != args[0] }!), chinese: args.contains("--chinese")) }
     }
     private static func wait(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
 
@@ -90,6 +90,7 @@ import SwiftUI
         guard ProcessInfo.processInfo.environment["WHISPER_ULTRA_HOME"] != nil else { print("needs WHISPER_ULTRA_HOME: it must not touch the real history"); exit(1) }
         let app = AppState.shared; var bad = 0
         func expect(_ ok: Bool, _ what: String, _ more: String = "") { print(ok ? "ok     " : "WRONG  ", what, ok ? "" : more); if !ok { bad += 1 } }
+        AppLanguage.showsChinese = false
         app.settings = Settings(); app.history = []
         func result(_ text: String) -> Dictation.Result {
             let b = SoundBuffer(); b.append((0..<32_000).map { i in Float(sin(Double(i) * 0.1)) * 0.01 })
@@ -265,11 +266,18 @@ import SwiftUI
         for _ in 0..<40 where app.overlay.model.phase == .hidden { wait(0.1) }
         expect(app.overlay.model.phase == .message("That looks like rewording, so nothing was learned."), "another word with another meaning: it says that nothing was learned", "\(app.overlay.model.phase)")
         app.overlay.close(); field.text = ""; wait(0.6); field.cursor = nil; for id in [fast, re] { app.delete(id) }
+        // The same in Chinese.
+        let language = app.settings.language; app.settings.language = "zh-hant"; app.settings.dictionary = []
+        let han = say("跟王詩寒約好了。"); field.text = "跟王詩涵約好了。 "; field.cursor = 8; app.edits.key(isReturn: false)
+        for _ in 0..<40 where app.overlay.model.phase == .hidden { wait(0.1) }
+        expect(app.settings.dictionary == [.init(term: "王詩涵", aliases: ["王詩寒"])] && app.overlay.model.phase == .message("Learned: “王詩寒” becomes “王詩涵”."), "a Chinese name fixed in the other app: learned at once", "\(app.settings.dictionary) \(app.overlay.model.phase)")
+        app.overlay.close(); field.text = ""; wait(0.6); field.cursor = nil; app.delete(han); app.settings.language = language
         app.edits.finishNow(); app.settings.dictionary = dictionary; app.overlay.close()
         for id in [one, two, three, four] { app.delete(id) }; wait(0.4)
     }
 
-    private static func pictures(_ folder: URL) {
+    private static func pictures(_ folder: URL, chinese: Bool) {
+        _ = AppState.shared; AppLanguage.showsChinese = chinese         // in this order: the app sets it when it starts
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         func shot<V: View>(_ name: String, _ v: V, _ size: CGSize, dark: Bool, back: Color) {
             let host = NSHostingView(rootView: v.frame(width: size.width, height: size.height).background(back).environment(\.colorScheme, dark ? .dark : .light))
@@ -289,7 +297,7 @@ import SwiftUI
             shot("overlay-1-start-\(n)", OverlayView(model: model { $0.phase = .starting }), OverlayView.size, dark: dark, back: back)
             shot("overlay-2-words-\(n)", OverlayView(model: model { $0.show(Array(talk.prefix(8))); $0.show(Array(talk.prefix(11))) }), OverlayView.size, dark: dark, back: back)
             shot("overlay-3-long-\(n)", OverlayView(model: model { $0.show(Array(talk.dropLast(3))); $0.show(talk); $0.locked = true }), OverlayView.size, dark: dark, back: back)
-            shot("overlay-4-message-\(n)", OverlayView(model: model { $0.phase = .message("There was no text box to type in. Your words are copied: press ⌘V where you want them.") }), OverlayView.size, dark: dark, back: back)
+            shot("overlay-4-message-\(n)", OverlayView(model: model { $0.phase = .message(L("There was no text box to type in. Your words are copied: press ⌘V where you want them.")) }), OverlayView.size, dark: dark, back: back)
         }
         let app = AppState.shared
         app.settings = Settings()
@@ -297,7 +305,7 @@ import SwiftUI
         app.settings.snippets = [.init(trigger: "insert my email", expansion: "jane@example.com"), .init(trigger: "insert booking link", expansion: "https://cal.com/jane")]
         app.microphones = [MicDevice(id: 1, uid: "x", name: "MacBook Air Microphone")]
         app.micAllowed = .authorized; app.keyAllowed = true; app.modelState = .ready
-        app.ownVoice = .knows(48)
+        app.ownVoice = .knows(48); app.ownWords = ["Leocadia", "Montpellier", "Servadac"]
         UserDefaults.standard.set(false, forKey: "advanced")
         var items = [
             HistoryItem(text: "Send the Pemans invoice to Marianna before lunch.", seconds: 3, ms: 90),
@@ -309,20 +317,20 @@ import SwiftUI
         for i in items.indices { items[i].voice = true; items[i].date = Date().addingTimeInterval(Double(-i) * 400 - 30) }
         app.history = items; app.voiceUsage.count = 214; app.voiceUsage.corrected = 9; app.voiceUsage.bytes = 61_000_000
         for dark in [true, false] { shot("history-\(dark ? "dark" : "light")", HistoryView(app: app), CGSize(width: 620, height: 620), dark: dark, back: Color(white: dark ? 0.12 : 0.97)) }
-        shot("settings", SettingsView(app: app), CGSize(width: 620, height: 1380), dark: true, back: Color(white: 0.12))
-        for (i, s) in [Version.State.latest("1.1"), .reopen, .outdated(have: "1.1", new: "1.2"), .unknown(have: "1.1", why: "no internet"), .checking].enumerated() {
+        shot("settings", SettingsView(app: app), CGSize(width: 620, height: 1420), dark: true, back: Color(white: 0.12))
+        for (i, s) in [Version.State.latest("1.1"), .reopen, .outdated(have: "1.1", new: "1.2"), .unknown(have: "1.1", why: "no internet"), .checking, .updating, .failed("")].enumerated() {
             app.version.state = s
             for dark in [true, false] { shot("version-\(i)-\(dark ? "dark" : "light")", MainView(app: app), CGSize(width: 620, height: 480), dark: dark, back: Color(white: dark ? 0.12 : 0.95)) }
         }
         UserDefaults.standard.set(true, forKey: "advanced")
-        shot("settings-advanced", SettingsView(app: app), CGSize(width: 620, height: 2810), dark: true, back: Color(white: 0.12))
+        shot("settings-advanced", SettingsView(app: app), CGSize(width: 620, height: 3000), dark: true, back: Color(white: 0.12))
         UserDefaults.standard.set(false, forKey: "advanced")
         for (i, s) in [OwnVoice.State.off, .downloading, .learning(0.4), .knows(48), .failed("The voice model could not be downloaded, so everybody is typed for now. Check the internet connection.")].enumerated() {
             app.ownVoice = s; app.settings.onlyMyVoice = i > 0; app.voiceRemembered = i != 1
-            shot("own-voice-\(i)", Form { Section("Transcription") { OwnVoiceRow(app: app) } }.formStyle(.grouped), CGSize(width: 620, height: 190), dark: i % 2 == 0, back: Color(white: i % 2 == 0 ? 0.12 : 0.97))
+            shot("own-voice-\(i)", Form { Section(L("Transcription")) { OwnVoiceRow(app: app) } }.formStyle(.grouped), CGSize(width: 620, height: 190), dark: i % 2 == 0, back: Color(white: i % 2 == 0 ? 0.12 : 0.97))
         }
         app.ownVoice = .downloading
-        app.micAllowed = .notDetermined; app.keyAllowed = false; app.handyRunning = true
+        app.micAllowed = .notDetermined; app.keyAllowed = false; app.handyRunning = true; app.modelState = .downloading(0.4)
         shot("settings-setup", SettingsView(app: app), CGSize(width: 620, height: 740), dark: false, back: Color(white: 0.95))
         exit(0)
     }

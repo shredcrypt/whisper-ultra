@@ -86,7 +86,7 @@ public enum ContextPolish {
         "SO", "UP", "US", "WE", "AN", "BE", "DO", "GO", "HE", "ME", "MY", "TODO", "FIXME", "NOTE", "FYI", "WIP"
     ]
 
-    private static let commonCapitalizedStopwords: Set<String> = [
+    static let commonCapitalizedStopwords: Set<String> = [
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
         "english", "french", "spanish", "german", "italian", "portuguese", "dutch", "polish", "russian", "japanese", "chinese", "korean",

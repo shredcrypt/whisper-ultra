@@ -31,7 +31,7 @@ public struct CohereHints: Sendable {
         }
         /// Byte-pair encoding the way SentencePiece does it: pieces were numbered in the order they were learned,
         /// so the neighbours whose joint piece has the lowest number are joined first. `nil` when a letter is unknown.
-        func encode(_ text: String) -> [Int]? {
+        public func encode(_ text: String) -> [Int]? {
             var parts = ("▁" + text.split(separator: " ").joined(separator: "▁")).map(String.init)
             while parts.count > 1 {
                 var best = Int.max, at = -1

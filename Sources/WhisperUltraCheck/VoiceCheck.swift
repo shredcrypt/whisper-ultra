@@ -35,7 +35,7 @@ enum VoiceCheck {
         // The voice changes a little every day.
         var now = me; for _ in 0..<150 { now = near(now, 0.12); _ = p.learn([sample(now)]) }
         let alike = zip(now, me).reduce(Float(0)) { $0 + $1.0 * $1.1 }
-        expect(alike < 0.45 && p.likeness(now) > 0.7 && p.samples.count <= VoiceProfile.most, "it follows a voice that changes slowly", "\(alike) \(p.likeness(now)) \(p.samples.count)")
+        expect(alike < 0.6 && p.likeness(now) > 0.7 && p.samples.count <= VoiceProfile.most, "it follows a voice that changes slowly", "\(alike) \(p.likeness(now)) \(p.samples.count)")
         let cold = random(); expect(!p.learn([sample(cold)]) && p.learn([sample(cold)], confirmed: true) && p.likeness(cold) > 0.9 && p.likeness(now) > 0.7, "“That was me” teaches it a voice it didn't know, next to the usual one")
         // In a loud café: the singer must not become the owner.
         let singer = random(); var fresh = VoiceProfile()

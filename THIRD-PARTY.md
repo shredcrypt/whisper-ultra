@@ -5,6 +5,15 @@
 **FluidAudio** (`Vendor/FluidAudio`), Copyright FluidInference, Apache License 2.0, full text in `Vendor/FluidAudio/LICENSE`.
 Taken from https://github.com/FluidInference/FluidAudio at commit 7e73ea3 and changed: trimmed to what speech recognition needs, `Sources/FluidAudio/Bridge` and `ASR/Cohere/CohereHints.swift` added, and the Cohere decoder in `ASR/Cohere` extended (listening for listed names, a confidence for every piece, stopping early, stopping endless repeats).
 
+**OpenCC** (`Sources/WhisperUltraKit/ChineseWords.swift`), Copyright Carbo Kuo and contributors, Apache License 2.0 (the same text as in `Vendor/FluidAudio/LICENSE`).
+The dictionaries STPhrases, STCharacters and TWVariants from https://github.com/BYVoid/OpenCC at commit 12286fd, changed with `scripts/make-characters.py`: only the first reading of every word, in the forms used in Taiwan. How common a word is comes from the word counts in https://github.com/fxsjy/jieba (`jieba/dict.txt`), The MIT License (MIT), Copyright (c) 2013 Sun Junyi:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 **fastcluster** (`Vendor/FluidAudio/Sources/FastClusterWrapper/fastcluster_internal.hpp`), BSD 2-Clause License:
 
 Copyright until package version 1.1.23: © 2011 Daniel Müllner <https://danifold.net>. All changes from version 1.1.24 on: © Google Inc. <https://www.google.com>.

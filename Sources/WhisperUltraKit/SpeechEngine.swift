@@ -103,7 +103,7 @@ public final class SpeechEngine: @unchecked Sendable {
                 thread.run { [self] in load(s) }
             } catch {
                 Log.write("model: download failed (\(error))")
-                state = .failed("The speech model could not be downloaded. Check the internet connection, then press Try Again.")
+                state = .failed(later("The speech model could not be downloaded. Check the internet connection, then press Try Again."))
             }
         }
     }
@@ -185,7 +185,7 @@ public final class SpeechEngine: @unchecked Sendable {
         } catch {
             Log.write("model: could not load (\(error))")
             let again = lock.withLock { let n = misses[s.model, default: 0] + 1; misses[s.model] = n; return n >= 2 }
-            state = .failed(again ? "The speech model still does not start, so its files may be damaged. Try Again downloads it afresh, which takes a few minutes." : "The speech model would not start. Press Try Again.")
+            state = .failed(again ? later("The speech model still does not start, so its files may be damaged. Try Again downloads it afresh, which takes a few minutes.") : later("The speech model would not start. Press Try Again."))
         }
     }
 
@@ -197,7 +197,8 @@ public final class SpeechEngine: @unchecked Sendable {
     }
 
     /// The names from the dictionary and the words on the screen, ready for the model. Only on `thread`; nil when the model can't use them.
-    public func hints(_ s: Settings, screen: [String] = []) -> CohereHints? {
+    /// `own`: what the person says again and again (see `OwnWords`).
+    public func hints(_ s: Settings, screen: [String] = [], own: [String] = []) -> CohereHints? {
         guard case .cohere(let models, _) = recognizer, !["ja", "zh"].contains(Settings.normalizeLanguage(s.language)) else { return nil }
         func usable(_ t: String) -> Bool {
             let words = t.split(separator: " ")
@@ -205,11 +206,12 @@ public final class SpeechEngine: @unchecked Sendable {
                 && !(words.count == 1 && t == t.lowercased() && EnglishWords.contains(t))      // the model knows ordinary words by itself
         }
         let listed = s.dictionary.prefix(300).map(\.term).filter(usable)
-        let nearby = screen.prefix(40).filter { usable($0) && $0.count >= 5 }
-        if let h = hintCache, h.listed == listed, h.nearby == nearby { return h.hints }
         if speller == nil { speller = .init(vocabulary: models.vocabulary) }
-        let made = CohereHints(listed: listed, nearby: nearby, speller: speller!)
-        hintCache = (listed, nearby, made)
+        // What the model has one piece for ("Mrs", "Greek") it knows well enough.
+        let nearby = own.prefix(OwnWords.most).filter { usable($0) && (speller!.encode($0)?.count ?? 0) >= 2 } + screen.prefix(40).filter { usable($0) && $0.count >= 5 }
+        if let h = hintCache, h.listed == listed, h.nearby == Array(nearby) { return h.hints }
+        let made = CohereHints(listed: listed, nearby: Array(nearby), speller: speller!)
+        hintCache = (listed, Array(nearby), made)
         return made
     }
     private var speller: CohereHints.Speller?, hintCache: (listed: [String], nearby: [String], hints: CohereHints?)?

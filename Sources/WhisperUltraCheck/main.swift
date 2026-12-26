@@ -457,6 +457,7 @@ case "live":
     var s = Settings(); s.keepMicReady = 0
     if args.count > 4 { s.dictionary = args[4].split(separator: ",").map { DictionaryEntry(term: String($0)) } }
     let d = Dictation(engine: engine, mic: mic, settings: s)
+    if args.count > 5 { d.listen(for: args[5].split(separator: ",").map(String.init)) }       // words of one's own
     let ready = DispatchSemaphore(value: 0)
     engine.onState = { if $0 == .ready { ready.signal() } else { print("model:", $0) } }
     engine.prepare(s); ready.wait(); engine.onState = nil
@@ -571,6 +572,31 @@ case "once":            // once <manifest> <out>: every recording read in one go
         })
     }
     try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: args[3]))
+    exit(0)
+case "own-words":
+    // own-words <manifest> <out>: every recording is read without and with the words found in the other recordings of the same person.
+    let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    let engine = SpeechEngine(), ready = DispatchSemaphore(value: 0)
+    engine.onState = { if $0 == .ready { ready.signal() } }
+    engine.prepare(Settings()); ready.wait()
+    struct Row: Codable { let cond: String, path: String, ref: String, before: String, after: String, own: [String] }
+    var rows: [Row] = []
+    func hear(_ path: String, _ own: [String]) throws -> [LiveTranscript.Word] {
+        let x = load(path)
+        return try engine.thread.sync {
+            let b = SoundBuffer(); b.append(x)
+            return try LiveTranscript(recognizer: engine.engineForChecks!, sound: b, hints: own.isEmpty ? nil : engine.hints(Settings(), own: own)).pass(to: x.count, final: true)
+        }
+    }
+    for (who, mine) in Dictionary(grouping: items, by: \.cond).sorted(by: { $0.key < $1.key }) {
+        let notes = try mine.map { VoiceNote(id: UUID(), date: Date(), seconds: $0.dur, text: "", raw: try hear($0.path, []), language: "en", model: "") }
+        for (i, it) in mine.enumerated() {
+            let own = OwnWords.find(notes.enumerated().filter { $0.offset != i }.map(\.element)), was = Polish.text(notes[i].raw)
+            rows.append(Row(cond: who, path: it.path, ref: it.ref, before: was, after: own.isEmpty ? was : Polish.text(try hear(it.path, own)), own: own))
+        }
+        try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: args[3]))
+        print(who, mine.count, OwnWords.find(notes))
+    }
     exit(0)
 case "long":
     // Long talks made of many clips. Grows them like a live recording (0.7 s at a time) and writes the results for scoring.
@@ -715,6 +741,9 @@ case "mic":
     }
     exit(0)
 case "learn": LearnCheck.run()
+case "chinese": ChineseCheck.run()
+case "characters": ChineseCheck.measure(CommandLine.arguments[2])
+case "texts": ChineseCheck.texts(args.count > 2 ? args[2] : "Sources")
 case "volume": LearnCheck.volume()
 case "voice": try VoiceCheck.run(args.count > 2 && args[2] == "2" ? 2 : 1)
 case "own": try ownCheck(args[2], args[3], args[4])
@@ -731,5 +760,5 @@ case "mine", "talk":
     let e = ready(Settings())
     for i in stride(from: 2, to: args.count - 2, by: 3) { LearnCheck.talk(e, load(args[i]), args[i + 1], (try? String(contentsOfFile: args[i + 2], encoding: .utf8)) ?? "") }
     exit(0)
-default: print("rules | learn | voice | own | own-live | volume | mine | talk | live | again | long | names | hints | blank | mic")
+default: print("rules | learn | chinese | texts | voice | own | own-live | volume | mine | talk | live | again | long | names | hints | blank | mic")
 }

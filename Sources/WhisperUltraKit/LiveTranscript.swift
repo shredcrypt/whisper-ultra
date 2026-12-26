@@ -33,6 +33,7 @@ public final class LiveTranscript {
     private let recognizer: SpeechEngine.Recognizer
     private let sound: SoundBuffer
     private let language: String
+    private let traditional: Bool               // Chinese with the characters of Taiwan and Hong Kong
     private let cleanMode: Bool
     // Parakeet sliding-window state
     private var kept: [Word] = []
@@ -57,6 +58,7 @@ public final class LiveTranscript {
         self.hints = hints
         self.sound = sound
         self.language = Settings.normalizeLanguage(language)
+        traditional = Chinese.wantsTraditional(language)
         self.cleanMode = cleanMode
         spaceless = ["ja", "zh"].contains(self.language) ? true : (self.language == "auto" ? nil : false)
     }
@@ -173,7 +175,7 @@ public final class LiveTranscript {
         }
         let raw = spaceless == true ? Self.joinSpaceless(pieces)
             : Self.joinSpaceless(CoherePipeline.detokenizeWords(mergedTokens, confidences: mergedConfs, vocabulary: models.vocabulary))
-        words = Self.placeWordsOnTimeline(raw, audioEnd: end, sound: sound)
+        words = Self.placeWordsOnTimeline(language == "zh" || language == "auto" ? Chinese.written(raw, traditional: traditional) : raw, audioEnd: end, sound: sound)
         readTo = end
         passes += 1
         trace?(String(format: "cohere 0–%.1f (%d win): ", Double(end) / Double(Self.rate), ranges.count) + words.map(\.text).joined(separator: " "))

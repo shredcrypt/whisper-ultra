@@ -65,7 +65,7 @@ public final class OwnVoice: @unchecked Sendable {
                 do { try await VoiceEar.download(); Log.write("voice: model downloaded") } catch {
                     lock.withLock { getting = false }
                     Log.write("voice: download failed (\(error))")
-                    if isOn { state = .failed("The voice model could not be downloaded, so everybody is typed for now. Check the internet connection.") }
+                    if isOn { state = .failed(later("The voice model could not be downloaded, so everybody is typed for now. Check the internet connection.")) }
                     return
                 }
             }
@@ -103,7 +103,7 @@ public final class OwnVoice: @unchecked Sendable {
     private func fail(_ error: Error) {
         Log.write("voice: \(error)")
         ear = nil; broken = true                        // not again with every sentence
-        let s = State.failed("“Only my voice” is not working right now, so everybody is typed.")
+        let s = State.failed(later("“Only my voice” is not working right now, so everybody is typed."))
         if state == s { onState?(s) } else { state = s }        // also said when trying again didn't help
     }
     private func show() {

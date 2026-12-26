@@ -7,6 +7,8 @@ public enum Version {
         case latest(String)
         case reopen                                     // a newer copy is installed, the old one is still open
         case outdated(have: String, new: String)
+        case updating
+        case failed(String)                             // the update; the version is still the old one
         case unknown(have: String, why: String)
     }
     /// What Info.plist says: `number` is the version people see, `build` is different for every install.
@@ -20,7 +22,10 @@ public enum Version {
         }
     }
     public static let page = URL(string: "https://github.com/shredcrypt/whisper-ultra#install")!
-    static let online = URL(string: "https://raw.githubusercontent.com/shredcrypt/whisper-ultra/main/Info.plist")!
+    /// A copy from the releases looks at the newest release, one that was built from the code at the code: each at what it can really get.
+    public static func source(isRelease: Bool) -> URL {
+        URL(string: isRelease ? "https://github.com/shredcrypt/whisper-ultra/releases/latest/download/version.plist" : "https://raw.githubusercontent.com/shredcrypt/whisper-ultra/main/Info.plist")!
+    }
 
     public static func isNewer(_ a: String, than b: String) -> Bool { a.compare(b, options: .numeric) == .orderedDescending }
 
@@ -35,18 +40,18 @@ public enum Version {
     public struct Problem: Error, Equatable { public let why: String; public init(_ why: String) { self.why = why } }
 
     /// Only fetches a small public file. Nothing about the person or this Mac is sent along.
-    public static func fetch() async -> Result<Info, Problem> {
+    public static func fetch(isRelease: Bool) async -> Result<Info, Problem> {
         let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 10; c.timeoutIntervalForResource = 15
         let s = URLSession(configuration: c); defer { s.finishTasksAndInvalidate() }
         do {
-            let (data, answer) = try await s.data(from: online)
+            let (data, answer) = try await s.data(from: source(isRelease: isRelease))
             let code = (answer as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200, let i = Info(plist: data) else { Log.write("version: GitHub answered \(code)"); return .failure(Problem("GitHub gave no answer")) }
+            guard code == 200, let i = Info(plist: data) else { Log.write("version: GitHub answered \(code)"); return .failure(Problem(later("GitHub can't be reached"))) }
             return .success(i)
         } catch {
             Log.write("version: \(error.localizedDescription)")
             let offline = [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains((error as? URLError)?.code)
-            return .failure(Problem(offline ? "no internet" : "GitHub can't be reached"))
+            return .failure(Problem(offline ? later("no internet") : later("GitHub can't be reached")))
         }
     }
 }

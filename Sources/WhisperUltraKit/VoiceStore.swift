@@ -90,7 +90,7 @@ public final class VoiceStore: @unchecked Sendable {
         queue.async { [self] in
             guard freeBytes(folder.deletingLastPathComponent()) > Self.leastFree else {
                 Log.write("recordings: not saved, less than 2 GB free")
-                done(.failed("This recording was not saved, because the Mac has less than 2 GB of free space.")); return
+                done(.failed(later("This recording was not saved, because the Mac has less than 2 GB of free space."))); return
             }
             let stem = Self.stampFormat.string(from: note.date) + " " + note.id.uuidString.prefix(8)
             do {
@@ -105,13 +105,13 @@ public final class VoiceStore: @unchecked Sendable {
                 makeRoom(limit)
                 if index?[note.id] == nil {
                     Log.write("recordings: full, every older one has a correction")
-                    done(.failed("The space for recordings is full of ones you corrected, so this one was not saved. Give it more space in Settings.")); return
+                    done(.failed(later("The space for recordings is full of ones you corrected, so this one was not saved. Give it more space in Settings."))); return
                 }
                 done(.saved)
             } catch {
                 Log.write("recordings: could not save (\(error))")
                 try? FileManager.default.removeItem(at: url(stem, "flac")); try? FileManager.default.removeItem(at: url(stem, "json"))
-                done(.failed("This recording could not be saved. Check that the Mac has free space."))
+                done(.failed(later("This recording could not be saved. Check that the Mac has free space.")))
             }
         }
     }

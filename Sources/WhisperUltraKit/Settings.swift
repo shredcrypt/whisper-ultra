@@ -20,19 +20,19 @@ public enum ShortcutKey: String, Codable, CaseIterable, Sendable {
     case rightOption, rightCommand, rightControl, rightShift, function
     public var label: String {
         switch self {
-        case .rightOption: "Right Option ⌥"
-        case .rightCommand: "Right Command ⌘"
-        case .rightControl: "Right Control ⌃"
-        case .rightShift: "Right Shift ⇧"
-        case .function: "Globe / Fn"
+        case .rightOption: L("Right Option ⌥")
+        case .rightCommand: L("Right Command ⌘")
+        case .rightControl: L("Right Control ⌃")
+        case .rightShift: L("Right Shift ⇧")
+        case .function: L("Globe / Fn")
         }
     }
     public var short: String {
         switch self {
-        case .rightOption: "right ⌥"
-        case .rightCommand: "right ⌘"
-        case .rightControl: "right ⌃"
-        case .rightShift: "right ⇧"
+        case .rightOption: L("right ⌥")
+        case .rightCommand: L("right ⌘")
+        case .rightControl: L("right ⌃")
+        case .rightShift: L("right ⇧")
         case .function: "Fn"
         }
     }
@@ -50,9 +50,9 @@ public enum SpeechModel: String, Codable, CaseIterable, Sendable {
     }
     public var summary: String {
         switch self {
-        case .cohere2Nano: "Best accuracy, whispers and loud cafés. 14 languages + Auto. 450 MB (~110 MB RAM)."
-        case .unified: "Fastest English model (~40 ms). 590 MB (~280 MB RAM)."
-        case .v3: "25 European languages. 480 MB (~580 MB RAM)."
+        case .cohere2Nano: L("Best accuracy, whispers and loud cafés. 14 languages + Auto. 450 MB (~110 MB RAM).")
+        case .unified: L("Fastest English model (~40 ms). 590 MB (~280 MB RAM).")
+        case .v3: L("25 European languages. 480 MB (~580 MB RAM).")
         }
     }
     public static let cohereLanguages: Set<String> = ["auto", "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"]
@@ -89,6 +89,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var smartEdits = true
     public var contextAware = true
     public var autoLearn = true
+    public var learnWords = true               // listens for the names and unusual words somebody says again and again
+    public var notMyWords: [String] = []       // taken out of those by hand
     public var onlyMyVoice = true              // leaves out what other people say
     public var cleanup = false
     public var rawAudio = false
@@ -121,6 +123,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var streaming = true
     public var hardware = Hardware.auto
     // App
+    public var appLanguage = AppLanguage.auto  // menus and messages
     public var openAtLogin = true
     public var historyLimit = 200
     public var imported = false
@@ -152,6 +155,16 @@ public struct Settings: Codable, Equatable, Sendable {
         return String(trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? Substring(trimmed))
     }
 
+    /// The same with one difference kept: "zh-hant" (also from "zh-TW" and "zh-HK") writes the characters of Taiwan and Hong Kong.
+    public static func cleanLanguage(_ raw: String) -> String {
+        AppLanguage.isTraditional(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ? "zh-hant" : normalizeLanguage(raw)
+    }
+    /// For somebody who opens the app for the first time: what the Mac speaks is most likely what they speak.
+    public static func firstLanguage(mac: [String] = Locale.preferredLanguages) -> String {
+        let l = mac.first.map(cleanLanguage) ?? "en"
+        return SpeechModel.cohere2Nano.supports(language: l) ? l : "en"
+    }
+
     // A settings file from an older version keeps working: anything missing gets its default.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -159,7 +172,8 @@ public struct Settings: Codable, Equatable, Sendable {
         func get<T: Decodable>(_ k: CodingKeys, _ fallback: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: k)) ?? nil) ?? fallback }
         schemaVersion = get(.schemaVersion, 1)
         model = get(.model, d.model)
-        language = Self.normalizeLanguage(get(.language, d.language))
+        language = Self.cleanLanguage(get(.language, d.language)); appLanguage = get(.appLanguage, d.appLanguage)
+        learnWords = get(.learnWords, d.learnWords); notMyWords = get(.notMyWords, d.notMyWords)
         dictionary = get(.dictionary, d.dictionary)
         snippets = get(.snippets, d.snippets)
         smartEdits = get(.smartEdits, d.smartEdits)
@@ -201,7 +215,7 @@ public struct Settings: Codable, Equatable, Sendable {
     static var file: URL { folder.appendingPathComponent("settings.json") }
 
     public static func load() -> Settings {
-        guard let data = try? Data(contentsOf: file) else { return Settings() }
+        guard let data = try? Data(contentsOf: file) else { var s = Settings(); s.language = firstLanguage(); return s }
         do { return try JSONDecoder().decode(Settings.self, from: data) } catch {
             Log.write("settings: file unreadable, kept a copy and started fresh (\(error))")
             try? FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("settings.unreadable.json"))
@@ -213,6 +227,24 @@ public struct Settings: Codable, Equatable, Sendable {
         do { try e.encode(self).write(to: Self.file, options: .atomic); return true } catch {
             Log.write("settings: could not save (\(error))"); return false
         }
+    }
+
+    /// Splits what was typed into words: "王小明，陳怡君", "Kubernetes, Ann Lee". Commas of every keyboard count, and between Chinese names a space does too.
+    public static func typedWords(_ typed: String) -> [String] {
+        let edges = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "。"))
+        return typed.split { ",，、﹐､;；".contains($0) || $0.isNewline }.flatMap { p -> [String] in
+            let parts = p.split(whereSeparator: \.isWhitespace)
+            return parts.count > 1 && parts.allSatisfy({ $0.count > 1 && $0.allSatisfy(Chinese.isHan) }) ? parts.map(String.init) : [String(p)]
+        }.map { $0.trimmingCharacters(in: edges) }.filter { !$0.isEmpty }
+    }
+
+    /// Adds typed words to the dictionary. Hands back the ones that did not go in: too long for one word, or past the limit of 100.
+    public mutating func addTyped(_ typed: String) -> (tooLong: [String], noRoom: [String]) {
+        var tooLong: [String] = [], noRoom: [String] = []
+        for w in Self.typedWords(typed) where !dictionary.contains(where: { $0.id == w.lowercased() }) {
+            if w.count > 50 { tooLong.append(w) } else if dictionary.count >= 100 { noRoom.append(w) } else { dictionary.append(.init(term: w)) }
+        }
+        return (tooLong, noRoom)
     }
 
     @discardableResult public mutating func mergeDictionary(_ entries: [DictionaryEntry]) -> Int {
@@ -295,7 +327,7 @@ public struct Settings: Codable, Equatable, Sendable {
             if let v = s["speechCorrectionWord"] as? String { correctionCue = v }
             if let v = s["speechSilenceFiltering"] as? Bool { silenceFilter = v }
             if let v = s["speechTranslateToEnglish"] as? Bool { translate = v }
-            if let v = s["speechLanguage"] as? String, !v.isEmpty { language = Self.normalizeLanguage(v) }
+            if let v = s["speechLanguage"] as? String, !v.isEmpty { language = Self.cleanLanguage(v) }
             if let v = (s["voiceShortcutMode"] as? String).flatMap(ShortcutMode.init) { shortcutMode = v }
         }
         let base = mergeDictionaryDetailed(words)
@@ -378,7 +410,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public mutating func migrateIfNeededDetailed(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> (changed: Bool, wispr: WisprImportResult?) {
         var changed = false
         var wisprResult: WisprImportResult?
-        let norm = Self.normalizeLanguage(language)
+        let norm = Self.cleanLanguage(language)
         if norm != language { language = norm; changed = true }
         if schemaVersion < Self.currentSchemaVersion {
             // Each step only for files from before it: a model that was chosen since then stays chosen.

@@ -104,15 +104,17 @@ public struct EditTrail: Sendable {
 
     /// Is the cursor outside the word that was changed?
     private func left(_ spot: Range<Int>, _ cursor: Int) -> Bool {
-        func space(_ i: Int) -> Bool { [32, 9, 10, 13].contains(now[i]) }
+        func space(_ i: Int) -> Bool { [32, 9, 10, 13].contains(now[i]) || Self.isSpaceless(now[i]) }
         var a = min(spot.lowerBound, now.count), b = min(spot.upperBound, now.count)
         while a > 0, !space(a - 1) { a -= 1 }
         while b < now.count, !space(b) { b += 1 }
         return cursor < a || cursor > b
     }
+    private static func isSpaceless(_ u: UInt16) -> Bool { (0x3000...0x30FF).contains(u) || (0x3400...0x9FFF).contains(u) || (0xF900...0xFAFF).contains(u) || (0xFF00...0xFFEF).contains(u) }
     /// With the letters that touch it: "Pamance" + "s" typed right behind it is one word.
     private func text(_ r: Range<Int>) -> String {
-        func letter(_ u: UInt16) -> Bool { UnicodeScalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true }
+        // Chinese and Japanese have no spaces: what stands next to it there is another word.
+        func letter(_ u: UInt16) -> Bool { !Self.isSpaceless(u) && (UnicodeScalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true) }
         var a = r.lowerBound, b = min(r.upperBound, now.count)
         if a < b {
             while a > 0, letter(now[a]), letter(now[a - 1]), r.lowerBound - a < 40 { a -= 1 }
@@ -164,11 +166,14 @@ extension Learning {
         /// `coined`: a new word in small letters ("stremio") that is no slip on a key.
         public struct Swap: Equatable, Sendable { public var heard: String, meant: String, known = false, coined = false
             /// "armor" for "murmur": both are said every day, so one fix alone replaces nothing.
-            public var everyday: Bool { (heard + " " + meant).split(separator: " ").allSatisfy { Learning.isOrdinary(String($0)) } }
+            public var everyday: Bool { heard.contains(where: Chinese.isHan) ? known : (heard + " " + meant).split(separator: " ").allSatisfy { Learning.isOrdinary(String($0)) } }
+            /// "反映" for "反應": both are said every day, and no fix ever changes that in other sentences.
+            public var stays: Bool { heard.contains(where: Chinese.isHan) && Chinese.fixes(heard, meant) == nil }
         }
     }
     /// Call it on the main thread: it asks the Mac's spelling checker. `terms`: the dictionary; "pamance" typed in small letters is Pamance.
     public static func edit(_ pasted: String, _ edited: String, terms: [String] = []) -> Edit {
+        if Chinese.isText(pasted) { return Chinese.edit(pasted, edited) }
         var out = Edit()
         let tokens = pasted.split(whereSeparator: \.isWhitespace).map(String.init), at = tokens.indices.filter { !ContextPolish.tokenizeWords(tokens[$0]).isEmpty }
         let proper = Dictionary(terms.filter { !$0.contains(" ") && $0 != $0.lowercased() }.map { ($0.lowercased(), $0) }, uniquingKeysWith: { x, _ in x }), said = Set(ContextPolish.tokenizeWords(pasted))
@@ -200,7 +205,8 @@ extension Learning {
     }
     /// Was a word swapped for another one? Words that were only added or taken away are his own writing.
     public static func reworded(_ pasted: String, _ edited: String) -> Bool {
-        changes(ContextPolish.tokenizeWords(pasted), ContextPolish.tokenizeWords(edited)).contains { c in !c.meant.isEmpty && c.heard.contains { h in !c.meant.contains { Polish.key($0) == Polish.key(h) } } }
+        if Chinese.isText(pasted) { return Chinese.reworded(pasted, edited) }
+        return changes(ContextPolish.tokenizeWords(pasted), ContextPolish.tokenizeWords(edited)).contains { c in !c.meant.isEmpty && c.heard.contains { h in !c.meant.contains { Polish.key($0) == Polish.key(h) } } }
     }
     /// A list stays a list: the line breaks of the text come back between its words.
     private static func layout(_ words: [String], like pasted: String) -> String {
@@ -210,8 +216,20 @@ extension Learning {
         }
         return zip(gaps, words).reduce("") { $1.1.isEmpty ? $0 : $0 + $1.0 + $1.1 }
     }
+    /// Can something be learned from a change to this text? The rules know English and Chinese.
+    public static func canLearn(from text: String, language: String) -> Bool {
+        Polish.isEnglish(text.split(separator: " ").map(String.init), language: language) || (["zh", "auto"].contains(Settings.normalizeLanguage(language)) && Chinese.isText(text))
+    }
+    public static func knows(language: String) -> Bool { ["en", "zh", "auto"].contains(Settings.normalizeLanguage(language)) }
+    /// Was the word that a learned rule wrote changed back into the one it replaces?
+    public static func undoes(_ e: Edit, _ l: Learned, _ pasted: String, _ edited: String) -> (heard: String, meant: String)? {
+        if let s = e.swaps.first(where: { s in l.term == s.heard && l.aliases.contains { $0.caseInsensitiveCompare(s.meant) == .orderedSame } }) { return (s.heard, s.meant) }
+        guard Chinese.isText(pasted), l.term.contains(where: Chinese.isHan), pasted.contains(l.term), !edited.contains(l.term), let a = l.aliases.first(where: { !pasted.contains($0) && edited.contains($0) }) else { return nil }
+        return (l.term, a)
+    }
     /// The same swaps, made in what the model really heard. Nil when the words are not in there.
     static func put(_ swaps: [Edit.Swap], into heard: String) -> String? {
+        if Chinese.isText(heard) { return Chinese.put(swaps, into: heard) }
         var w = ContextPolish.tokenizeWords(heard)
         for s in swaps {
             let old = ContextPolish.tokenizeWords(s.heard).map(Polish.key)

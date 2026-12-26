@@ -34,6 +34,7 @@ typealias Settings = WhisperUltraKit.Settings
     @ObservationIgnored var saidAbout: [UUID: Set<String>] = [:]     // what the pop-ups already said about an edit
     @ObservationIgnored var handled: [UUID: String] = [:]            // the last version of a dictated text that was looked at
 
+    var ownWords: [String] = []     // names and unusual words found in earlier dictations
     var ownVoice = OwnVoice.State.off
     var voiceRemembered = false     // there is something to forget
     var voiceSample = false         // a few clear seconds of the voice are kept, for loud places
@@ -47,6 +48,7 @@ typealias Settings = WhisperUltraKit.Settings
     @ObservationIgnored lazy var readAgain: @Sendable ([Float], @escaping @Sendable (String?) -> Void) -> Void = { [dictation] in dictation!.readWhole($0, done: $1) }
     @ObservationIgnored var leftOut: (id: UUID, sound: SoundBuffer)?    // the last one with somebody else in it, until its recording is saved
     @ObservationIgnored let voices = VoiceStore()
+    @ObservationIgnored private var newNotes = 0                        // recordings since the last look for such words
     @ObservationIgnored let engine = SpeechEngine()
     @ObservationIgnored let mic = Microphone()
     @ObservationIgnored let overlay = OverlayWindow()
@@ -54,7 +56,7 @@ typealias Settings = WhisperUltraKit.Settings
     @ObservationIgnored let hotkey = Hotkey()
     @ObservationIgnored private(set) var dictation: Dictation!
     @ObservationIgnored private var unload: DispatchWorkItem?
-    @ObservationIgnored private var later: [String] = []    // messages that wait until the person has stopped speaking
+    @ObservationIgnored private var waiting: [String] = []    // messages that wait until the person has stopped speaking
     @ObservationIgnored private var tidying: Task<Void, Never>?
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var micPrepared = false
@@ -67,6 +69,8 @@ typealias Settings = WhisperUltraKit.Settings
     @ObservationIgnored var draftSave: DispatchWorkItem?
     @ObservationIgnored private var toldVoiceProblem: String?
     @ObservationIgnored var onChange: (() -> Void)?
+
+    init() { AppLanguage.showsChinese = settings.appLanguage.isChinese() }
 
     var isReady: Bool { micAllowed == .authorized && keyAllowed }
 
@@ -108,7 +112,7 @@ typealias Settings = WhisperUltraKit.Settings
         Microphone.repairVolume(); mic.setFullVolume(settings.fullVolume)
         started = true
         voices.trim(to: settings.recordingsBytes); countVoices()
-        startOwnVoice()
+        startOwnVoice(); findOwnWords()
         // Typed just before the app was closed the hard way: it still counts.
         for h in history where h.meant != nil && h.learned == nil { learn(h.id) }
     }
@@ -119,28 +123,28 @@ typealias Settings = WhisperUltraKit.Settings
         settings = copy
         switch got.status {
         case .notInstalled:
-            importNote = "Wispr Flow was not found on this Mac."
+            importNote = L("Wispr Flow was not found on this Mac.")
         case .unreadable:
-            importNote = "Could not read Wispr Flow's database."
+            importNote = L("Could not read Wispr Flow's database.")
         case .ok:
             var parts: [String] = []
             if got.wordsAdded == 0 && got.snippetsAdded == 0 {
-                parts.append("Already up to date with Wispr Flow.")
+                parts.append(L("Already up to date with Wispr Flow."))
             } else {
-                parts.append("Imported \(got.wordsAdded) word\(got.wordsAdded == 1 ? "" : "s") and \(got.snippetsAdded) snippet\(got.snippetsAdded == 1 ? "" : "s") from Wispr Flow.")
+                parts.append(L("Imported from Wispr Flow. Words: {1}, snippets: {2}.", got.wordsAdded, got.snippetsAdded))
             }
             if let skipNote = Self.skippedImportNote(got) { parts.append(skipNote) }
-            importNote = parts.joined(separator: " ")
+            importNote = parts.joined(separator: sentenceGap)
         }
         Log.write("settings: manual Wispr Flow import status=\(got.status) added=\(got.wordsAdded)w/\(got.snippetsAdded)s skipped=\(got.wordsSkippedLimit)w/\(got.snippetsSkippedLimit)s/\(got.snippetsSkippedTooLong)long")
     }
 
     private static func skippedImportNote(_ got: Settings.WisprImportResult) -> String? {
         var skipped: [String] = []
-        if got.wordsSkippedLimit > 0 { skipped.append("\(got.wordsSkippedLimit) word\(got.wordsSkippedLimit == 1 ? "" : "s") past the 100-word limit") }
-        if got.snippetsSkippedLimit > 0 { skipped.append("\(got.snippetsSkippedLimit) snippet\(got.snippetsSkippedLimit == 1 ? "" : "s") past the 100-snippet limit") }
-        if got.snippetsSkippedTooLong > 0 { skipped.append("\(got.snippetsSkippedTooLong) snippet\(got.snippetsSkippedTooLong == 1 ? "" : "s") too long (max 80-char trigger / 500-char text)") }
-        return skipped.isEmpty ? nil : "Left out from your other apps: " + skipped.joined(separator: ", ") + "."
+        if got.wordsSkippedLimit > 0 { skipped.append(L("{1} past the limit of 100 words", got.wordsSkippedLimit)) }
+        if got.snippetsSkippedLimit > 0 { skipped.append(L("{1} past the limit of 100 snippets", got.snippetsSkippedLimit)) }
+        if got.snippetsSkippedTooLong > 0 { skipped.append(L("{1} too long (at most 80 letters to say, 500 to type)", got.snippetsSkippedTooLong)) }
+        return skipped.isEmpty ? nil : L("Left out from your other apps: {1}.", skipped.joined(separator: L(", ")))
     }
 
     // MARK: Permissions
@@ -228,7 +232,7 @@ typealias Settings = WhisperUltraKit.Settings
             o.show(.finishing); o.model.note = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { [weak self] in
                 guard let self, modelState == .loading, overlay.model.phase == .finishing else { return }
-                overlay.model.note = "The speech model is still starting. Your words are kept and get typed in a moment."
+                overlay.model.note = L("The speech model is still starting. Your words are kept and get typed in a moment.")
             } }
         case .cancelled:
             if let sid = about.sessionID { activeContexts.removeValue(forKey: sid) }
@@ -239,39 +243,39 @@ typealias Settings = WhisperUltraKit.Settings
             if !about.recording { activeContexts.removeAll() }
             over(about)
             if about.test {
-                testText = cleared != nil ? "Cleared by self-correction." : "I did not hear any words."
+                testText = cleared != nil ? L("Cleared by self-correction.") : L("I did not hear any words.")
                 hideOverlay()
             } else if let cleared {
-                _ = add(cleared, cleared.text, note: "Not typed: cleared by correction")
-                tell("Cleared by correction. What you said is kept in the Whisper Ultra menu.")
+                _ = add(cleared, cleared.text, note: later("Not typed: cleared by correction"))
+                tell(L("Cleared by correction. What you said is kept in the Whisper Ultra menu."))
             } else {
-                tell(history.first.map { $0.text.isEmpty && Date().timeIntervalSince($0.date) < 5 } == true ? "I did not hear any words. The recording is in the history." : "I did not hear any words.")
+                tell(history.first.map { $0.text.isEmpty && Date().timeIntervalSince($0.date) < 5 } == true ? L("I did not hear any words. The recording is in the history.") : L("I did not hear any words."))
             }
         case .wordless(let r, let why): _ = add(r, "", note: why)
         case .problem(let p):
             if let sid = about.sessionID { activeContexts.removeValue(forKey: sid) }
             if !about.recording { activeContexts.removeAll() }
-            over(about); if about.test { testText = nil }; tell(p); Log.write("shown: \(p)")
+            over(about); if about.test { testText = nil }; tell(L(p)); Log.write("shown: \(p)")
         case .unsure(let r):
             if let id = r.contextID { activeContexts.removeValue(forKey: id) }
             over(about)
-            if about.test { testText = r.text + "  (too unsure to type)"; hideOverlay(); return }
-            let unsureNote = [r.missing, "Not typed: too unsure"].compactMap { $0 }.joined(separator: " · ")
-            let unsureMsg = r.loud ? "It's loud here and I'm not sure I heard you right, so I didn't type it: “\(Self.short(r.text))”. It's in the Whisper Ultra menu." : [r.missing, "I'm not sure I heard this right, so I didn't type it: “\(Self.short(r.text))”. You can copy it from the Whisper Ultra menu."].compactMap { $0 }.joined(separator: " ")
+            if about.test { testText = r.text + "  " + L("(too unsure to type)"); hideOverlay(); return }
+            let unsureNote = [r.missing, later("Not typed: too unsure")].compactMap { $0 }.joined(separator: " · ")
+            let unsureMsg = r.loud ? L("It's loud here and I'm not sure I heard you right, so I didn't type it: “{1}”. It's in the Whisper Ultra menu.", Self.short(r.text)) : [r.missing.map { L($0) }, L("I'm not sure I heard this right, so I didn't type it: “{1}”. You can copy it from the Whisper Ultra menu.", Self.short(r.text))].compactMap { $0 }.joined(separator: sentenceGap)
             _ = add(r, r.text, note: unsureNote)
             tell(unsureMsg)
         case .stranger(let r):
             if let id = r.contextID { activeContexts.removeValue(forKey: id) }
             over(about)
-            if about.test { testText = "That didn't sound like you, so it would not be typed: “\(Self.short(r.text))”"; hideOverlay(); return }
+            if about.test { testText = L("That didn't sound like you, so it would not be typed: “{1}”", Self.short(r.text)); hideOverlay(); return }
             _ = add(r, r.text, note: Self.strangerNote)
-            tell("That didn't sound like you, so I didn't type it. Was it you? Choose “That was me” in the Whisper Ultra menu. Is a friend trying it? Turn off “Only my voice” there.")
+            tell(L("That didn't sound like you, so I didn't type it. Was it you? Choose “That was me” in the Whisper Ultra menu. Is a friend trying it? Turn off “Only my voice” there."))
         case .drowned(let r):
             if let id = about.sessionID { activeContexts.removeValue(forKey: id) }
             over(about)
             if about.test { testText = Self.tooLoud; hideOverlay(); return }
             if let r { _ = add(r, r.text, note: Self.drownedNote) }
-            tell(Self.tooLoud + (r == nil ? "" : " What I did catch is in the Whisper Ultra menu."))
+            tell(Self.tooLoud + (r == nil ? "" : sentenceGap + L("What I did catch is in the Whisper Ultra menu.")))
         case .finished(let r):
             over(about)
             if about.test { testText = r.text; hideOverlay() } else { deliver(r) }
@@ -282,23 +286,25 @@ typealias Settings = WhisperUltraKit.Settings
         if !about.recording { isDictating = false; isTesting = false; micTestLevel = nil; planUnload(); edits.rest(false) }
         onChange?()
     }
-    static let strangerNote = "Not typed: another voice", drownedNote = "Not typed: too loud to hear you"
-    static let tooLoud = "It's so loud here that I couldn't hear you. Move closer to the Mac, speak up a little, or put your earbuds' microphone first in Settings."
+    static let strangerNote = later("Not typed: another voice"), drownedNote = later("Not typed: too loud to hear you")
+    static var tooLoud: String { L("It's so loud here that I couldn't hear you. Move closer to the Mac, speak up a little, or put your earbuds' microphone first in Settings.") }
     /// Enough to recognise it; the whole text is in the history.
     static func short(_ t: String) -> String { t.count <= 110 ? t : t.prefix(100).trimmingCharacters(in: .whitespaces) + "…" }
     /// A second message joins the first one instead of wiping it away unread. The same one is not said twice.
     static func together(_ all: [String]) -> String {
-        all.reduce("") { $0.contains($1) ? $0 : $0.isEmpty ? $1 : $0 + " " + $1 }
+        all.reduce("") { $0.contains($1) ? $0 : $0.isEmpty ? $1 : $0 + sentenceGap + $1 }
     }
+    /// What is stored next to a text, as something to read out.
+    static func said(_ note: String) -> String { note.components(separatedBy: " · ").map { L($0) }.joined(separator: sentenceGap) }
     func tell(_ text: String) {
-        if isDictating { later.append(text); return }
-        var now = later; later = []
+        if isDictating { waiting.append(text); return }
+        var now = waiting; waiting = []
         if case .message(let shown) = overlay.model.phase { now.insert(shown, at: 0) }
         overlay.message(Self.together(now + [text]))
     }
     private func hideOverlay() {
         if isDictating { return }
-        if !later.isEmpty { let l = Self.together(later); later = []; overlay.message(l) } else if case .message = overlay.model.phase {} else { overlay.close() }
+        if !waiting.isEmpty { let l = Self.together(waiting); waiting = []; overlay.message(l) } else if case .message = overlay.model.phase {} else { overlay.close() }
     }
     private func planUnload() {
         unload?.cancel(); unload = nil
@@ -322,12 +328,12 @@ typealias Settings = WhisperUltraKit.Settings
         if !isDictating { overlay.show(.finishing) }
         let s = settings, before = tidying
         tidying = Task {
-            let better = await Cleanup.run(r.text, s)
+            let better = await Cleanup.run(r.text, s).map { Chinese.written($0, traditional: Chinese.wantsTraditional(s.language)) }
             await before?.value             // in the order they were said
             let fail = s.translate && !s.cleanup
-                ? "Translation did not work this time, so this is the text as it was heard."
-                : "The clean-up did not work this time, so this is the text as it was heard."
-            let note = [r.missing, better == nil ? fail : nil].compactMap { $0 }.joined(separator: " ")
+                ? later("Translation did not work this time, so this is the text as it was heard.")
+                : later("The clean-up did not work this time, so this is the text as it was heard.")
+            let note = [r.missing, better == nil ? fail : nil].compactMap { $0 }.joined(separator: " · ")
             paste(r, better ?? r.text, note: note.isEmpty ? nil : note)
         }
     }
@@ -355,25 +361,25 @@ typealias Settings = WhisperUltraKit.Settings
         let watchElement = freshCursor?.focusedElement ?? ctx?.focusedElement
         let watchLocation = freshCursor?.cursorLocation ?? ctx?.cursorLocation
 
-        let left = r.others >= 1 ? " Another voice was left out." : ""
+        let left = (note.map { sentenceGap + Self.said($0) } ?? "") + (r.others >= 1 ? sentenceGap + L("Another voice was left out.") : "")
         let itemID = add(r, text, note: note, heard: r.heard ?? (settings.cleanup || settings.translate ? r.text : nil))
         paster.paste(pasteText) { [self] how in
             switch how {
             case .taken(let ms):
                 Log.write(String(format: "pasted: key up → in the other app %.0f ms (the app took %.0f)", nowMs() - r.releasedAt, ms))
-                if let note { tell(note) }
-                if r.others >= 1 { tell("Left out another voice." + (saidLeftOut ? "" : " Was it you? Choose “That was me” in the Whisper Ultra menu.")); saidLeftOut = true }
-                if settings.autoLearn, settings.onlyMyVoice, !settings.translate, Polish.isEnglish(text.split(separator: " ").map(String.init), language: settings.language), let el = watchElement, let loc = watchLocation {
+                if let note { tell(Self.said(note)) }
+                if r.others >= 1 { tell(L("Left out another voice.") + (saidLeftOut ? "" : sentenceGap + L("Was it you? Choose “That was me” in the Whisper Ultra menu."))); saidLeftOut = true }
+                if settings.autoLearn, settings.onlyMyVoice, !settings.translate, Learning.canLearn(from: text, language: settings.language), let el = watchElement, let loc = watchLocation {
                     edits.pasted(itemID, pasteText, in: EditWatcher.box(el), at: loc)
                 }
             case .copied:
                 Log.write("pasted: nobody took the text, left it on the clipboard")
-                updateHistoryNote(itemID, extra: "Not typed: copied to clipboard")
-                tell("There was no text box to type in. Your words are copied: press ⌘V where you want them." + (note.map { " " + $0 } ?? "") + left)
+                updateHistoryNote(itemID, extra: later("Not typed: copied to clipboard"))
+                tell(L("There was no text box to type in. Your words are copied: press ⌘V where you want them.") + left)
             case .lost:
                 Log.write("pasted: nobody took the text, and the clipboard was used for something else")
-                updateHistoryNote(itemID, extra: "Not typed")
-                tell("There was no text box to type in. You can copy your words from the Whisper Ultra menu." + (note.map { " " + $0 } ?? "") + left)
+                updateHistoryNote(itemID, extra: later("Not typed"))
+                tell(L("There was no text box to type in. You can copy your words from the Whisper Ultra menu.") + left)
             }
         }
         hideOverlay()
@@ -413,9 +419,11 @@ typealias Settings = WhisperUltraKit.Settings
                 switch o {
                 case .saved:
                     me.toldVoiceProblem = nil
+                    me.newNotes += 1; if me.newNotes >= 5 { me.findOwnWords() }
                     if let i = me.history.firstIndex(where: { $0.id == item.id }) { me.history[i].voice = true; History.save(me.history) }
                     if me.leftOut?.id == item.id { me.leftOut = nil }
-                case .failed(let why):
+                case .failed(let english):
+                    let why = L(english)
                     // Said once, not after every sentence.
                     if me.toldVoiceProblem != why { me.toldVoiceProblem = why; me.tell(why) }
                 }
@@ -426,7 +434,7 @@ typealias Settings = WhisperUltraKit.Settings
 
     private func sendRecording(_ r: Dictation.Result) {
         hideOverlay()
-        guard !r.sound.isEmpty else { tell(r.missing ?? "I did not hear any words."); return }
+        guard !r.sound.isEmpty else { tell(r.missing.map { L($0) } ?? L("I did not hear any words.")); return }
         voices.saveRaw(r.sound, limit: settings.recordingsBytes) { o in
             DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.pasteRecording(o, r.missing) } }
         }
@@ -436,13 +444,13 @@ typealias Settings = WhisperUltraKit.Settings
         switch saved {
         case .failure(let error):
             Log.write("raw audio: could not save (\(error))")
-            tell("The recording could not be saved. Check that the Mac has free space.")
+            tell(L("The recording could not be saved. Check that the Mac has free space."))
         case .success(let url):
             paster.paste(file: url) { [self] how in
                 switch how {
-                case .taken: Log.write("raw audio: pasted"); if let missing { tell(missing) }
-                case .copied: tell("This app did not take the recording. It is copied: press ⌘V where you want it.")
-                case .lost: tell("This app did not take the recording. It is in the Recordings folder, which opens now."); NSWorkspace.shared.activateFileViewerSelecting([url])
+                case .taken: Log.write("raw audio: pasted"); if let missing { tell(L(missing)) }
+                case .copied: tell(L("This app did not take the recording. It is copied: press ⌘V where you want it."))
+                case .lost: tell(L("This app did not take the recording. It is in the Recordings folder, which opens now.")); NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }
         }
@@ -458,10 +466,35 @@ typealias Settings = WhisperUltraKit.Settings
     /// The window was closed: a test must not go on listening unseen.
     func stopTest() { if isTesting { dictation.cancelTest() } }
 
+    // MARK: Words of one's own
+
+    /// Looks through what was heard so far, in the background and after the text was typed. Takes a moment and keeps nothing in memory but the words.
+    func findOwnWords() {
+        newNotes = 0
+        guard settings.learnWords else { ownWords = []; dictation?.listen(for: []); return }
+        let skip = Set((settings.dictionary.flatMap { [$0.term] + $0.aliases } + settings.notMyWords).map { $0.lowercased() })
+        voices.queue.async { [voices] in
+            let found = OwnWords.find(voices.notes(), skip: skip)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let me = AppState.shared
+                guard me.settings.learnWords else { return }
+                if found.count != me.ownWords.count { Log.write("own words: listening for \(found.count)") }
+                if found != me.ownWords { me.ownWords = found }
+                me.dictation?.listen(for: found)
+            } }
+        }
+    }
+    func forgetWord(_ w: String) {
+        ownWords.removeAll { $0 == w }
+        settings.notMyWords.append(w)
+    }
+
     // MARK: Settings
 
     private func changed(_ old: Settings) {
         guard started else { return }
+        if settings.appLanguage != old.appLanguage { AppLanguage.showsChinese = settings.appLanguage.isChinese(); AppDelegate.buildMenu(); onChange?() }
+        if settings.learnWords != old.learnWords || settings.notMyWords != old.notMyWords || settings.dictionary != old.dictionary { findOwnWords() }
         saveFailed = !settings.save()
         hotkey.key = settings.shortcutKey
         dictation?.update(settings)
@@ -500,9 +533,9 @@ typealias Settings = WhisperUltraKit.Settings
     }
     func name(of mic: String) -> String {
         switch mic {
-        case Settings.builtInMic: "This Mac's own microphone"
-        case Settings.systemDefaultMic: "The one chosen in macOS"
-        default: microphones.first { $0.uid == mic }?.name ?? "Not connected"
+        case Settings.builtInMic: L("This Mac's own microphone")
+        case Settings.systemDefaultMic: L("The one chosen in macOS")
+        default: microphones.first { $0.uid == mic }?.name ?? L("Not connected")
         }
     }
 }

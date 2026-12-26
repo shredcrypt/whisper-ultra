@@ -39,34 +39,44 @@ import SwiftUI
 
     private func drawIcon() {
         let name: String, help: String
-        if !app.isReady { name = "exclamationmark.bubble"; help = "Whisper Ultra needs your permission. Click to see what to do." }
-        else if case .failed = app.modelState { name = "exclamationmark.bubble"; help = "The speech model is not working. Click to see what to do." }
+        if !app.isReady { name = "exclamationmark.bubble"; help = L("Whisper Ultra needs your permission. Click to see what to do.") }
+        else if case .failed = app.modelState { name = "exclamationmark.bubble"; help = L("The speech model is not working. Click to see what to do.") }
         else { name = app.isDictating ? "waveform.circle.fill" : "waveform"; help = "Whisper Ultra" }
         item.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: help)
         item.button?.toolTip = help
     }
 
+    /// Never seen, but text fields need the usual ⌘C, ⌘V and ⌘W.
+    static func buildMenu() {
+        let bar = NSMenu(), a = NSMenuItem(), e = NSMenuItem()
+        a.submenu = NSMenu(); a.submenu!.addItem(withTitle: L("Quit Whisper Ultra"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        e.submenu = NSMenu(title: L("Edit"))
+        for (t, s, k) in [(L("Undo"), "undo:", "z"), (L("Cut"), "cut:", "x"), (L("Copy"), "copy:", "c"), (L("Paste"), "paste:", "v"), (L("Select All"), "selectAll:", "a"), (L("Close"), "performClose:", "w")] {
+            e.submenu!.addItem(withTitle: t, action: Selector((s)), keyEquivalent: k)
+        }
+        bar.addItem(a); bar.addItem(e); NSApp.mainMenu = bar
+    }
     func menuNeedsUpdate(_ m: NSMenu) {
         app.refreshPermissions()
         m.removeAllItems()
         func add(_ title: String, _ action: Selector? = nil, _ key: String = "") { let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; m.addItem(i) }
         switch app.modelState {
-        case _ where !app.isReady: add("Finish setting up…", #selector(open))
-        case .downloading(let p): add("Downloading the speech model, \(Int(p * 100))%")
-        case .loading, .missing: add("Getting the speech model ready…")
-        case .failed: add("The speech model is not working…", #selector(open))
-        case .ready, .asleep: add("Hold \(app.settings.shortcutKey.short) and speak")
+        case _ where !app.isReady: add(L("Finish setting up…"), #selector(open))
+        case .downloading(let p): add(L("Downloading the speech model, {1}%", Int(p * 100)))
+        case .loading, .missing: add(L("Getting the speech model ready…"))
+        case .failed: add(L("The speech model is not working…"), #selector(open))
+        case .ready, .asleep: add(L("Hold {1} and speak", app.settings.shortcutKey.short))
         }
         m.addItem(.separator())
         if let last = app.history.first(where: { !$0.text.isEmpty }) {
-            add("Copy last text", #selector(copyLast))
+            add(L("Copy last text"), #selector(copyLast))
             let i = NSMenuItem(title: "“" + last.text.prefix(48) + (last.text.count > 48 ? "…" : "") + "”", action: nil, keyEquivalent: ""); m.addItem(i)
-            if app.history.first.map(app.canPutBack) == true { add("That was me", #selector(thatWasMe)) }
+            if app.history.first.map(app.canPutBack) == true { add(L("That was me"), #selector(thatWasMe)) }
             m.addItem(.separator())
         }
-        add("Only my voice", #selector(ownVoice)); m.items.last?.state = app.settings.onlyMyVoice ? .on : .off
-        add("Settings and history…", #selector(open), ",")
-        add("Quit Whisper Ultra", #selector(quit), "q")
+        add(L("Only my voice"), #selector(ownVoice)); m.items.last?.state = app.settings.onlyMyVoice ? .on : .off
+        add(L("Settings and history…"), #selector(open), ",")
+        add(L("Quit Whisper Ultra"), #selector(quit), "q")
     }
     @objc private func copyLast() { if let t = app.history.first(where: { !$0.text.isEmpty })?.text { app.paster.copy(t) } }
     @objc private func thatWasMe() { if let h = app.history.first { app.thatWasMe(h.id) } }
@@ -124,14 +134,7 @@ if args.contains("--check-version") || args.contains("--check-paste") || args.co
         let delegate = AppDelegate()
         NSApplication.shared.delegate = delegate
         NSApp.setActivationPolicy(.accessory)
-        // Text fields need the usual ⌘C, ⌘V and ⌘W.
-        let bar = NSMenu(), a = NSMenuItem(), e = NSMenuItem()
-        a.submenu = NSMenu(); a.submenu!.addItem(withTitle: "Quit Whisper Ultra", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        e.submenu = NSMenu(title: "Edit")
-        for (t, s, k) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"), ("Close", "performClose:", "w")] {
-            e.submenu!.addItem(withTitle: t, action: Selector((s)), keyEquivalent: k)
-        }
-        bar.addItem(a); bar.addItem(e); NSApp.mainMenu = bar
+        AppDelegate.buildMenu()
         withExtendedLifetime(delegate) { NSApp.run() }
     }
 }
