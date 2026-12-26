@@ -5,6 +5,7 @@ import Foundation
 public final class SoundBuffer: @unchecked Sendable {
     private var lock = os_unfair_lock_s()
     private var data: [Float] = []
+    private var silenced: [Range<Int>] = []
 
     public init() { data.reserveCapacity(16_000 * 60) }
     private func locked<T>(_ body: () -> T) -> T { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return body() }
@@ -12,8 +13,38 @@ public final class SoundBuffer: @unchecked Sendable {
     public func append(_ x: UnsafeBufferPointer<Float>) { locked { data.append(contentsOf: x) } }
     public func append(_ x: [Float]) { locked { data.append(contentsOf: x) } }
     public var count: Int { locked { data.count } }
-    public func copy(_ from: Int, _ to: Int) -> [Float] {
-        locked { let a = max(0, from), b = min(to, data.count); return a < b ? Array(data[a..<b]) : [] }
+    /// Without the stretches in `muted`, unless the `whole` sound is asked for.
+    public func copy(_ from: Int, _ to: Int, whole: Bool = false) -> [Float] {
+        locked {
+            let a = max(0, from), b = min(to, data.count)
+            guard a < b else { return [] }
+            var x = Array(data[a..<b])
+            if !whole { for m in silenced { Self.silence(&x, m.lowerBound - a, m.upperBound - a) } }
+            return x
+        }
+    }
+    /// Loudness of every 20 ms up to `end`. Two seconds at a time: a copy of the whole recording for every preview would pile up in memory.
+    public func steps(to end: Int) -> [Float] {
+        stride(from: 0, to: min(end, count), by: 32_000).flatMap { Loudness.steps(copy($0, min($0 + 32_000, end))) }
+    }
+    /// How many samples of `a` and `b` are not in both.
+    static func apart(_ a: [Range<Int>], _ b: [Range<Int>]) -> Int {
+        let both = a.reduce(0) { sum, r in sum + b.reduce(0) { $0 + r.clamped(to: $1).count } }
+        return (a + b).reduce(0) { $0 + $1.count } - 2 * both
+    }
+    /// Stretches where only somebody else speaks. The recording itself keeps them.
+    public var muted: [Range<Int>] {
+        get { locked { silenced } }
+        set { locked { silenced = newValue } }
+    }
+    /// Fades out and in over 8 ms, so that no click is left behind.
+    private static func silence(_ x: inout [Float], _ from: Int, _ to: Int) {
+        let a = max(0, from), b = min(x.count, to), fade = 128
+        guard a < b else { return }
+        for i in a..<b {
+            let edge = min(i - from, to - 1 - i)
+            x[i] *= edge < fade ? 1 - Float(edge) / Float(fade) : 0
+        }
     }
 }
 
@@ -38,7 +69,8 @@ public enum Loudness {
     /// Lifts a whisper to normal speaking loudness using 90th-percentile 20 ms speech energy and a smooth soft limiter
     /// above 0.75, so a single café clink or tap never starves a faint whisper of gain and nothing hard-clips.
     /// Noise removers are left out on purpose: they delete the soft consonants a whisper is made of.
-    public static func normalise(_ x: inout [Float]) {
+    /// `gaps`: other people's words were silenced in it, and that silence says nothing about how loud the voice is.
+    public static func normalise(_ x: inout [Float], gaps: Bool = false) {
         guard !x.isEmpty else { return }
         let step = 320
         let wholeRMS = rms(x, x.count)
@@ -54,6 +86,7 @@ public enum Loudness {
                     i += step
                 }
             }
+            if gaps { let heard = levels.filter { $0 > 0 }; if heard.count >= 5 { levels = heard } }
             levels.sort()
             let median = levels[levels.count / 2]
             let p90All = levels[levels.count * 90 / 100]

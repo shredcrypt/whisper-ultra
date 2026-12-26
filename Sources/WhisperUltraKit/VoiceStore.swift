@@ -9,6 +9,8 @@ public struct VoiceNote: Codable, Equatable, Sendable {
     public var meant: String?                     // typed by hand under the text in the history
     public var full: String?                      // the whole sentence as it should have been; differs from `meant` when only a part was typed
     public var language: String, model: String
+    public var guest: Bool?                       // anybody could dictate: it says nothing about the owner's voice
+    public var others: Double?                    // seconds that somebody else spoke
     public init(id: UUID, date: Date, seconds: Double, text: String, raw: [LiveTranscript.Word], meant: String? = nil, full: String? = nil, language: String, model: String) {
         self.id = id; self.date = date; self.seconds = seconds; self.text = text; self.raw = raw
         self.meant = meant; self.full = full; self.language = language; self.model = model
@@ -183,6 +185,11 @@ public final class VoiceStore: @unchecked Sendable {
             index = all
             return n
         } catch { Log.write("recordings: could not save a correction (\(error))"); return nil }
+    }
+    public func change(_ id: UUID, _ f: (inout VoiceNote) -> Void) {
+        guard var n = note(id), let stem = index?[id]?.stem else { return }
+        f(&n)
+        do { try write(n, stem) } catch { Log.write("recordings: could not change a note (\(error))") }
     }
     public func note(_ id: UUID) -> VoiceNote? {
         dispatchPrecondition(condition: .onQueue(queue))

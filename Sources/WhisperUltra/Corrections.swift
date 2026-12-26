@@ -62,11 +62,11 @@ extension AppState {
     }
     /// The text was changed in the app it was typed into. Only what was heard wrong counts, not what was merely reworded.
     func edited(_ id: UUID, _ pasted: String, _ now: String) {
-        guard settings.autoLearn, drafts[id] == nil, let i = history.firstIndex(where: { $0.id == id }), history[i].meant == nil || history[i].fromEdit == true else { return }
-        let e = Learning.edit(pasted, now)
-        takeBack(e)
+        guard settings.autoLearn, drafts[id] == nil, let i = history.firstIndex(where: { $0.id == id }), history[i].guest != true, history[i].meant == nil || history[i].fromEdit == true else { return }
+        let e = Learning.edit(pasted, now, terms: settings.dictionary.map(\.term))
+        let back = takeBack(e)
         if e.meant == nil, e.words.isEmpty {
-            guard history[i].fromEdit == true else { return }
+            guard history[i].fromEdit == true else { Log.write("dictionary: an edit in the text only reworded it"); return }
             // Changed back again.
             forget(id); history[i].meant = nil; history[i].fromEdit = nil; history[i].learned = []; History.save(history)
             let note = voiceNote(history[i])
@@ -79,10 +79,11 @@ extension AppState {
         fixed[id] = nil
         History.save(history)
         Log.write("dictionary: an edit in the text changed \(e.swaps.count) misheard and \(e.words.count) new word(s)")
-        learn(id, edit: e)
+        learn(id, edit: e, quiet: back)
     }
-    /// "Pamance" was put back to what was really said: a rule Whisper Ultra made by itself was wrong, so it goes.
-    private func takeBack(_ e: Learning.Edit) {
+    /// "Pamance" was put back to what was really said: a rule Whisper Ultra made by itself was wrong, so it goes. Gives back the words this was said about.
+    private func takeBack(_ e: Learning.Edit) -> Set<String> {
+        var back = Set<String>()
         for s in e.swaps { for i in history.indices {
             guard let l = history[i].learned?.first(where: { $0.term == s.heard && $0.aliases.contains { $0.caseInsensitiveCompare(s.meant) == .orderedSame } }) else { continue }
             var copy = settings
@@ -90,26 +91,34 @@ extension AppState {
             if copy.dictionary != settings.dictionary { settings = copy }
             history[i].learned?.removeAll { $0 == l }
             History.save(history)
+            back.insert(s.meant)
             tell("“\(s.meant)” no longer becomes “\(s.heard)”.")
             Log.write("dictionary: took back a rule after an edit")
         } }
+        return back
     }
     /// Saves the pair next to the recording and works out, in the background, what the dictionary can take from it.
-    func learn(_ id: UUID, edit: Learning.Edit? = nil) {
+    func learn(_ id: UUID, edit: Learning.Edit? = nil, quiet: Set<String> = []) {
         guard let h = history.first(where: { $0.id == id }), let meant = h.meant else { return }
         let fallback = voiceNote(h), s = settings, store = voices
         store.queue.async {
-            let known = store.note(id) ?? fallback, others = store.notes()
+            let known = store.note(id) ?? fallback, others = store.notes().filter { $0.guest != true }
             let lesson = Learning.lesson(known, meant: meant, others: others, settings: s, edit: edit)
             let kept = store.correct(fallback, meant: meant, full: lesson.full.isEmpty ? meant : lesson.full) != nil
-            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.learned(id, meant, lesson, kept, edit: edit != nil) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.learned(id, meant, lesson, kept, edit: edit, quiet: quiet) } }
         }
     }
-    private func learned(_ id: UUID, _ meant: String, _ lesson: Learning.Lesson, _ kept: Bool, edit: Bool) {
+    private func learned(_ id: UUID, _ meant: String, _ lesson: Learning.Lesson, _ kept: Bool, edit: Learning.Edit?, quiet: Set<String>) {
         guard let i = history.firstIndex(where: { $0.id == id }), history[i].meant == meant, history[i].learned == nil else { return }
-        guard kept else { fixed[id] = "This could not be saved. Check that the Mac has free space."; return }
+        guard kept else {
+            fixed[id] = "This could not be saved. Check that the Mac has free space."
+            Log.write("dictionary: a correction could not be saved")
+            if edit != nil { tell("Your fix could not be saved. Check that the Mac has free space.") }
+            return
+        }
         var got: [Learning.Learned] = [], full = false
-        if settings.autoLearn {
+        let guest = history[i].guest == true            // the names of somebody who only tried it don't belong in the dictionary
+        if settings.autoLearn, !guest {
             var s = settings
             got = Learning.add(lesson.entries, to: &s)
             full = !lesson.entries.isEmpty && got.isEmpty && s.dictionary.count >= 100
@@ -117,15 +126,23 @@ extension AppState {
         }
         history[i].learned = got
         History.save(history)
-        fixed[id] = got.isEmpty ? (full ? "Saved, but your dictionary is full, so nothing was added to it." : "Saved.") : "Saved. " + Self.describe(got)
-        if !got.isEmpty { Log.write("dictionary: learned \(got.count) from \(edit ? "an edit in the text" : "a correction in the history")") }
+        let waits = got.isEmpty && edit?.swaps.isEmpty == false && edit!.swaps.allSatisfy(\.everyday)
+        fixed[id] = guest ? "Saved. Nothing was learned from it, because “Only my voice” was off." : got.isEmpty ? (full ? "Saved, but your dictionary is full, so nothing was added to it." : waits ? "Saved. These are everyday words, so they are only replaced once you fix them the same way again." : "Saved.") : "Saved. " + Self.describe(got)
+        if !got.isEmpty { Log.write("dictionary: learned \(got.count) from \(edit != nil ? "an edit in the text" : "a correction in the history")") }
+        else if edit != nil { Log.write("dictionary: noted the edit, no rule made" + (full ? " (the dictionary is full)" : waits ? " (everyday words)" : "")) }
         // He is looking at the other app, not at the history.
-        if edit, !got.isEmpty { tell(Self.describe(got) + " You can undo it in the history.") }
-        if edit, full { tell("Your dictionary is full, so the new word was not added.") }
+        if let edit {
+            let noted = edit.swaps.filter { s in !quiet.contains(s.meant) && !got.contains { $0.term.caseInsensitiveCompare(s.meant) == .orderedSame || $0.aliases.contains { $0.localizedCaseInsensitiveContains(s.heard) } } }
+            let news = got.map { Self.describe([$0]) } + (full ? ["Your dictionary is full, so the new word was not added."] : noted.prefix(2).map { "Noted: “\($0.meant)”, not “\($0.heard)”." })
+            // He may go on fixing the same sentence: each thing is said once.
+            let fresh = news.filter { !saidAbout[id, default: []].contains($0) }
+            saidAbout[id, default: []].formUnion(news)
+            if !fresh.isEmpty { tell(fresh.joined(separator: " ")) }
+        }
         countVoices()
     }
     static func describe(_ l: [Learning.Learned]) -> String {
-        l.map { $0.aliases.isEmpty ? "Learned “\($0.term)”." : "From now on “\($0.aliases.joined(separator: "”, “"))” becomes “\($0.term)”." }.joined(separator: " ")
+        l.map { $0.aliases.isEmpty ? "Learned “\($0.term)”." : "Learned: “\($0.aliases.joined(separator: "”, “"))” becomes “\($0.term)”." }.joined(separator: " ")
     }
 
     // MARK: Recordings
@@ -175,7 +192,8 @@ extension AppState {
 
     func delete(_ id: UUID) {
         if playing == id { stopPlaying() }
-        drafts[id] = nil; fixed[id] = nil
+        drafts[id] = nil; fixed[id] = nil; saidAbout[id] = nil
+        if leftOut?.id == id { leftOut = nil }
         history.removeAll { $0.id == id }
         History.save(history)
         voices.delete([id]); countVoices()
@@ -183,7 +201,7 @@ extension AppState {
     }
     /// The sounds go, the texts in the history stay.
     func deleteRecordings() {
-        stopPlaying()
+        stopPlaying(); leftOut = nil
         for i in history.indices { history[i].voice = nil }
         History.save(history)
         voices.deleteAll(); countVoices()
@@ -192,7 +210,7 @@ extension AppState {
     }
     func clearHistory(recordings: Bool) {
         if recordings { drafts = [:] } else { commitDrafts() }
-        stopPlaying(); fixed = [:]
+        stopPlaying(); fixed = [:]; leftOut = nil
         history = []; History.save([])
         if recordings { voices.deleteAll(); countVoices() }
         onChange?()

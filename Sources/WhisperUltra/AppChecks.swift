@@ -77,7 +77,7 @@ import SwiftUI
         }
         _ = app.add(result(""), "", note: "No words heard")
         let id = app.add(result("I sent it to Pemans yesterday."), "I sent it to Pemans yesterday.")
-        wait(1)
+        for _ in 0..<50 where app.voiceUsage.count < 2 || !app.history.allSatisfy({ $0.voice == true }) { wait(0.2) }      // a busy Mac takes longer
         expect(app.history.allSatisfy { $0.voice == true } && app.voiceUsage.count == 2, "both recordings are kept, also the one without words", "\(app.voiceUsage)")
 
         let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -101,6 +101,7 @@ import SwiftUI
             expect(app.history.first { $0.id == id }?.meant == nil && app.voices.queue.sync { app.voices.note(id)?.meant } == nil, "emptied: the correction is gone, the recording stays")
         }
         edits(app, result, wait, expect)
+        voice(app, result, wait, expect)
         // Quit in the middle of typing: at the next start it is learned.
         app.draft(id, "Pamance"); app.commitDrafts(); History.flush(); app.voices.queue.sync {}
         expect(History.load().first { $0.id == id }?.meant == "Pamance", "quitting right after typing loses nothing")
@@ -121,6 +122,52 @@ import SwiftUI
         app.clearHistory(recordings: true); wait(0.4); expect(app.voiceUsage.count == 0, "delete everything")
         History.flush(); expect(History.load().isEmpty, "and it stays empty")
         print(bad == 0 ? "history: all right" : "history: \(bad) wrong"); exit(bad == 0 ? 0 : 1)
+    }
+
+    /// "Only my voice": what the app says, keeps and puts back. The listening itself is in `WhisperUltraCheck voice`.
+    private static func voice(_ app: AppState, _ result: (String) -> Dictation.Result, _ wait: (Double) -> Void, _ expect: (Bool, String, String) -> Void) {
+        let board = NSPasteboard(name: .init("whisper-ultra.voice.\(getpid())")), about = Dictation.About(test: false, recording: false, sessionID: nil), real = app.paster
+        app.paster = Paster(board: board); defer { app.paster = real; board.releaseGlobally() }
+        nonisolated(unsafe) var asked = 0
+        app.readAgain = { x, done in asked = x.count; done("Good morning everybody.") }
+        func said(_ part: String) -> Bool { if case .message(let m) = app.overlay.model.phase { m.contains(part) } else { false } }
+        func others(_ text: String, _ s: Double, kept: Bool) -> Dictation.Result { var r = result(text); r.others = s; r.whole = r.recording; if !kept { r.recording = nil }; return r }
+        let before = app.history.count
+        for kept in [true, false] {
+            app.handle(.stranger(others("Morning everybody.", 2, kept: kept)), about); wait(0.6)
+            guard let h = app.history.first, app.history.count > before else { expect(false, "somebody else is in the history", ""); return }
+            expect(h.text == "Morning everybody." && h.note == "Not typed: another voice" && h.others == 2 && board.string(forType: .string) == nil, "somebody else: not typed, in the history", "\(h)")
+            expect(said("didn't sound like you"), "and it is said on the screen", "\(app.overlay.model.phase)")
+            expect(app.canPutBack(h), kept ? "it can be put back from the recording" : "also when no recordings are kept", "")
+            app.thatWasMe(h.id); wait(0.6)
+            let now = app.history.first
+            expect(asked == 32_000 && now?.id == h.id && now?.text == "Good morning everybody." && now?.others == nil && !app.canPutBack(now!), "“That was me”: all of it was read again and is in the history", "\(asked) \(String(describing: now))")
+            expect(board.string(forType: .string) == "Good morning everybody." && said("is back and copied"), "copied, and said on the screen", "\(app.overlay.model.phase)")
+            if kept { let n = app.voices.queue.sync { app.voices.note(h.id) }; expect(n?.text == "Good morning everybody." && n?.others == nil, "also next to the recording", "\(String(describing: n))") }
+            app.delete(h.id); board.clearContents()
+        }
+        let part = app.add(others("I will be there.", 3.4, kept: true), "I will be there.")
+        expect(app.history.first?.note == "Left out 3 s of another voice" && app.canPutBack(app.history[0]), "partly somebody else: the history says how much", "\(app.history[0])")
+        app.readAgain = { _, done in done(nil) }; app.thatWasMe(part); wait(0.5)
+        expect(app.history.first?.text == "I will be there." && app.history.first?.others != nil && said("try again"), "when it doesn't work, it says so and nothing is lost", "\(app.overlay.model.phase)")
+        wait(0.4); app.delete(part)
+        app.settings.onlyMyVoice = false; let guest = app.add(result("Hello from a guest."), "Hello from a guest."); wait(0.5)
+        expect(app.voices.queue.sync { app.voices.note(guest)?.guest } == true, "switched off: marked as a guest, never learned from later", "")
+        let words = app.settings.dictionary
+        app.edited(guest, "Hello from a guest.", "Hello from a Gestovic."); wait(0.4)
+        expect(app.settings.dictionary == words && app.history.first?.meant == nil, "a guest's edit teaches nothing", "\(app.settings.dictionary)")
+        app.settings.onlyMyVoice = true
+        app.draft(guest, "Hello from a Gestovic."); app.commitDrafts(); wait(0.6)
+        expect(app.settings.dictionary == words && app.history.first?.meant == "Hello from a Gestovic." && app.fixed[guest]?.contains("was off") == true, "typed in the history: kept, not learned, and it says why", "\(app.settings.dictionary) \(app.fixed[guest] ?? "nothing")")
+        app.delete(guest)
+        let mine = app.add(result("Hello from a guest."), "Hello from a guest."); wait(0.5); app.edited(mine, "Hello from a guest.", "Hello from a Gestovic."); wait(0.6)
+        expect(app.settings.dictionary != words, "the same edit of your own words does teach", "\(app.settings.dictionary)"); app.settings.dictionary = words; app.delete(mine); app.overlay.close(); wait(0.3)
+        app.settings.onlyMyVoice = true
+        app.ownVoiceChanged(.learning(0.9)); app.ownVoiceChanged(.knows(3)); expect(said("I know your voice now"), "it says when it knows the voice", "")
+        app.ownVoiceChanged(.failed("It broke.")); expect(said("It broke. You can try again in Settings."), "and when something is wrong", "")
+        app.ownVoiceChanged(.off); app.overlay.close(); wait(0.3)
+        app.sayOwnVoice = true; app.ownVoiceChanged(.downloading); app.ownVoiceChanged(.learning(0)); expect(said("getting to know your voice"), "switched on while the model still has to come: said once it works", "\(app.overlay.model.phase)")
+        app.ownVoiceChanged(.off); app.overlay.close(); wait(0.3)
     }
 
     /// Dictate into a (made-up) box of another app, change the text there, and look at what the app makes of it.
@@ -144,13 +191,25 @@ import SwiftUI
         expect(item(one)?.meant == "Send it to Pamance today." && item(one)?.fromEdit == true, "the box in the history shows it", "\(String(describing: item(one)))")
         let kept = app.voices.queue.sync { app.voices.note(one) }
         expect(kept?.full == "Send it to Pamance today" && kept?.raw.isEmpty == false, "it is saved next to the recording", "\(String(describing: kept?.full))")
-        if case .message(let m) = app.overlay.model.phase { print("        shown:", m) } else { expect(false, "it is said on the screen", "") }
+        if case .message(let m) = app.overlay.model.phase { expect(m == "Learned: “Pemans” becomes “Pamance”.", "a short pop-up says what was learned", m); wait(1.6); expect(app.overlay.model.phase == .hidden, "and it is gone after two seconds or so", "") } else { expect(false, "it is said on the screen", "") }
         // Two sentences in one box; the first is only reworded, then something else is typed.
         let two = say("The meeting is on Monday."), three = say("Ask Maryanca to come.")
         for t in ["The big meeting is on Monday. Ask Maryanca to come. ", "The big meeting is on Tuesday. Ask Maryanca to come. ", "The big meeting is on Tuesday. Ask Marianka to come. ", "The big meeting is on Tuesday. Ask Marianka to come. And I wrote this myself. "] { field.text = t; app.edits.key(isReturn: false); wait(0.15) }
         wait(4.6)
         expect(item(two)?.meant == nil && item(two)?.fromEdit == nil, "only reworded: nothing is noted", "\(String(describing: item(two)?.meant))")
         expect(item(three)?.meant == "Ask Marianka to come.", "the second one was misheard", "\(String(describing: item(three)?.meant))")
+        // Everyday words: said too, but not as learned.
+        let plain = say("You can keep armor.")
+        field.text = field.text.replacingOccurrences(of: "armor", with: "murmur"); for _ in 0..<30 where app.fixed[plain] == nil { wait(0.2) }
+        expect(app.overlay.model.phase == .message("Noted: “murmur”, not “armor”."), "everyday words: the pop-up says it was noted", "\(app.overlay.model.phase)")
+        expect(app.fixed[plain]?.contains("everyday words") == true && item(plain)?.meant == "You can keep murmur.", "the history says why nothing is replaced", "\(app.fixed[plain] ?? "nothing")")
+        // Fixed, and the next sentence is dictated at once.
+        let quick = say("It has rocked.")
+        field.text = field.text.replacingOccurrences(of: "rocked", with: "rugged"); wait(0.8); app.edits.rest(true); wait(3); app.edits.rest(false)
+        let next = say("Thank you."); wait(1.2)
+        expect(item(quick)?.meant == "It has rugged." && item(next)?.meant == nil, "fixed right before the next dictation: not lost", "\(String(describing: item(quick)?.meant))")
+        for w in ["You can keep murmur. ", "It has rugged. ", "Thank you. "] { field.text = field.text.replacingOccurrences(of: w, with: "") }
+        for id in [plain, quick, next] { app.delete(id) }
         // Changed back: it had been right after all.
         field.text = "The big meeting is on Tuesday. Ask Maryanca to come. And I wrote this myself. "; wait(5)
         expect(item(three)?.meant == nil && !app.settings.dictionary.contains { $0.term == "Marianka" }, "put back: what was learned is forgotten", "\(app.settings.dictionary)")
@@ -194,14 +253,15 @@ import SwiftUI
         app.settings.snippets = [.init(trigger: "insert my email", expansion: "jane@example.com"), .init(trigger: "insert booking link", expansion: "https://cal.com/jane")]
         app.microphones = [MicDevice(id: 1, uid: "x", name: "MacBook Air Microphone")]
         app.micAllowed = .authorized; app.keyAllowed = true; app.modelState = .ready
+        app.ownVoice = .knows(48)
         UserDefaults.standard.set(false, forKey: "advanced")
         var items = [
             HistoryItem(text: "Send the Pemans invoice to Marianna before lunch.", seconds: 3, ms: 90),
             HistoryItem(text: "Can you move the launch to Thursday and tell the team that the new pricing page goes live first?", seconds: 6, ms: 90),
-            HistoryItem(text: "", seconds: 2, ms: 90, note: "No words heard"),
+            HistoryItem(text: "Two flat whites, please, and one of those almond croissants.", seconds: 4, ms: 90, note: "Not typed: another voice"),
             HistoryItem(text: "Call Ann at 6:30.", seconds: 4, ms: 90, heard: "Call Bob, scratch that, call Ann at 6:30."),
         ]
-        items[0].meant = "Send the Pamance invoice to Marianna before lunch."; items[0].learned = [.init(term: "Pamance", aliases: ["Pemans"], isNew: true)]; items[0].fromEdit = true
+        items[0].meant = "Send the Pamance invoice to Marianna before lunch."; items[0].learned = [.init(term: "Pamance", aliases: ["Pemans"], isNew: true)]; items[0].fromEdit = true; items[2].others = 3
         for i in items.indices { items[i].voice = true; items[i].date = Date().addingTimeInterval(Double(-i) * 400 - 30) }
         app.history = items; app.voiceUsage.count = 214; app.voiceUsage.corrected = 9; app.voiceUsage.bytes = 61_000_000
         for dark in [true, false] { shot("history-\(dark ? "dark" : "light")", HistoryView(app: app), CGSize(width: 620, height: 620), dark: dark, back: Color(white: dark ? 0.12 : 0.97)) }
@@ -209,6 +269,11 @@ import SwiftUI
         UserDefaults.standard.set(true, forKey: "advanced")
         shot("settings-advanced", SettingsView(app: app), CGSize(width: 620, height: 2810), dark: true, back: Color(white: 0.12))
         UserDefaults.standard.set(false, forKey: "advanced")
+        for (i, s) in [OwnVoice.State.off, .downloading, .learning(0.4), .knows(48), .failed("The voice model could not be downloaded, so everybody is typed for now. Check the internet connection.")].enumerated() {
+            app.ownVoice = s; app.settings.onlyMyVoice = i > 0; app.voiceRemembered = i != 1
+            shot("own-voice-\(i)", Form { Section("Transcription") { OwnVoiceRow(app: app) } }.formStyle(.grouped), CGSize(width: 620, height: 190), dark: i % 2 == 0, back: Color(white: i % 2 == 0 ? 0.12 : 0.97))
+        }
+        app.ownVoice = .downloading
         app.micAllowed = .notDetermined; app.keyAllowed = false; app.handyRunning = true
         shot("settings-setup", SettingsView(app: app), CGSize(width: 620, height: 740), dark: false, back: Color(white: 0.95))
         exit(0)

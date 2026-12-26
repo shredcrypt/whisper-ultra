@@ -57,6 +57,10 @@ struct HistoryRow: View {
                         Button { app.togglePlay(item.id) } label: { Image(systemName: on ? "stop.fill" : "play.fill").frame(width: 12) }
                             .help(on ? "Stop" : "Play the recording").accessibilityLabel(on ? "Stop" : "Play the recording")
                     }
+                    if app.canPutBack(item) {
+                        Button("That was me") { app.thatWasMe(item.id) }.disabled(app.puttingBack.contains(item.id))
+                            .help("Puts back what was left out and copies the whole text. If yours is the only voice in it, Whisper Ultra learns from it too.")
+                    }
                     if !item.text.isEmpty { Button(copied ? "Copied" : "Copy") { app.paster.copy(item.text); copied = true } }
                     Button { onDelete() } label: { Image(systemName: "trash") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("Delete").accessibilityLabel("Delete")
                 }
@@ -71,9 +75,9 @@ struct HistoryRow: View {
                 }
             }
             if let line { HStack(spacing: 8) {
-                Text(line).fixedSize(horizontal: false, vertical: true)
+                Text(line).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if item.learned?.isEmpty == false { Button("Undo") { app.undoLearned(item.id) }.buttonStyle(.link) }
-            }.font(.callout).foregroundStyle(.secondary) }
+            }.font(.callout) }
         }
         .padding(.vertical, 12)
         .onChange(of: item.meant) { if !typing, app.drafts[item.id] == nil { meant = item.meant ?? "" } }
@@ -84,6 +88,6 @@ struct HistoryRow: View {
     private var note: String? { item.text.isEmpty && item.note == "No words heard" ? nil : item.note }
     private var line: String? {
         let from = item.fromEdit == true ? "Taken from your edit. " : ""
-        return (app.fixed[item.id] ?? item.learned.flatMap { $0.isEmpty ? nil : AppState.describe($0) }).map { from + $0 } ?? (from.isEmpty ? nil : from)
+        return (app.fixed[item.id] ?? item.learned.flatMap { $0.isEmpty ? nil : AppState.describe($0) }).map { from + $0 } ?? (from.isEmpty ? nil : from + "Saved.")
     }
 }

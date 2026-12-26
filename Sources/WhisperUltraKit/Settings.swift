@@ -89,6 +89,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var smartEdits = true
     public var contextAware = true
     public var autoLearn = true
+    public var onlyMyVoice = true              // leaves out what other people say
     public var cleanup = false
     public var rawAudio = false
     // Live preview
@@ -163,7 +164,7 @@ public struct Settings: Codable, Equatable, Sendable {
         snippets = get(.snippets, d.snippets)
         smartEdits = get(.smartEdits, d.smartEdits)
         contextAware = get(.contextAware, d.contextAware)
-        autoLearn = get(.autoLearn, d.autoLearn)
+        autoLearn = get(.autoLearn, d.autoLearn); onlyMyVoice = get(.onlyMyVoice, d.onlyMyVoice)
         cleanup = get(.cleanup, d.cleanup); rawAudio = get(.rawAudio, d.rawAudio)
         livePreview = get(.livePreview, d.livePreview); overlayPosition = get(.overlayPosition, d.overlayPosition)
         microphones = get(.microphones, d.microphones); keepMicReady = get(.keepMicReady, d.keepMicReady)
@@ -402,6 +403,8 @@ public struct HistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var learned: [Learning.Learned]?   // what that put into the dictionary; nil = not looked at yet
     public var voice: Bool?           // the recording is kept
     public var fromEdit: Bool?        // `meant` was not typed in the history: the text was changed where it was pasted
+    public var others: Double?        // so many seconds were left out, because they did not sound like the owner
+    public var guest: Bool?          // dictated while "Only my voice" was off: maybe not by the owner, so nothing is learned from it
     public init(text: String, seconds: Double, ms: Double, note: String? = nil, heard: String? = nil) {
         self.text = text; self.seconds = seconds; self.ms = ms; self.note = note; self.heard = heard == text ? nil : heard
     }

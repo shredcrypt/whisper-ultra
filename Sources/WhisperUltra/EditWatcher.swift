@@ -9,7 +9,7 @@ final class EditWatcher: @unchecked Sendable {
     struct Box { let same: (Box) -> Bool; let element: AXUIElement?; let value: () -> String? }
     var onEdit: (UUID, _ pasted: String, _ edited: String) -> Void = { _, _, _ in }      // on the main thread
     private let queue = DispatchQueue(label: "whisper-ultra.edits", qos: .utility)
-    private var trail = EditTrail(), box: Box?, until = 0.0, misses = 0, cost = 0.0, resting = false
+    private var trail = EditTrail(), box: Box?, until = 0.0, missingSince = 0.0, cost = 0.0, resting = false
     private var next: DispatchWorkItem?, soon: DispatchWorkItem?
     private var readAt = 0.0, keyAt = 0.0, returnAt = 0.0
     private let lock = NSLock()
@@ -18,7 +18,7 @@ final class EditWatcher: @unchecked Sendable {
     static let minutes = 4.0
 
     static func box(_ el: AXUIElement) -> Box {
-        Box(same: { $0.element.map { CFEqual($0, el) } ?? false }, element: el, value: { ScreenContext.readFieldValue(of: el) })
+        Box(same: { $0.element.map { CFEqual($0, el) } ?? false }, element: el, value: { ScreenContext.readFieldValue(of: el, wait: 0.25) })     // a busy app may take its time, nobody waits for this
     }
 
     /// The other app took the text. It needs a moment until it stands in the box.
@@ -28,9 +28,9 @@ final class EditWatcher: @unchecked Sendable {
         if let old = box, !old.same(b) { hand(trail.end()) }
         box = b
         if let v = b.value(), trail.add(id, text, near: location, in: v, at: nowMs()) {
-            until = nowMs() + Self.minutes * 60_000; misses = 0; watching = true; plan(); return
+            until = nowMs() + Self.minutes * 60_000; missingSince = 0; watching = true; plan(); return
         }
-        guard round < 6 else { if trail.parts.isEmpty { finish() } else { plan() }; return }
+        guard round < 6 else { Log.write("dictionary: the pasted text was not found in the text box, so edits to it cannot be noticed"); if trail.parts.isEmpty { finish() } else { plan() }; return }
         queue.asyncAfter(deadline: .now() + 0.12 * Double(round + 1)) { [self] in find(id, text, b, location, round + 1) }
     }
     /// A key went down somewhere. Which one is not looked at, except whether it was Return, which sends a message.
@@ -42,7 +42,7 @@ final class EditWatcher: @unchecked Sendable {
             keyAt = t
             soon?.cancel()
             let w = DispatchWorkItem { [weak self] in self?.look() }
-            soon = w; queue.asyncAfter(deadline: .now() + 0.06, execute: w)
+            soon = w; queue.asyncAfter(deadline: .now() + max(0.06, cost * 3 / 1000), execute: w)       // an app that is slow to answer is asked less often
         }
     }
     /// Somebody starts speaking: one last look, then quiet until the text is out.
@@ -64,8 +64,12 @@ final class EditWatcher: @unchecked Sendable {
         guard let box, !resting, !trail.parts.isEmpty else { return }
         let t = nowMs(), v = box.value()
         cost = nowMs() - t
-        guard let v else { misses += 1; if misses > 12 { finish() }; return }
-        misses = 0
+        guard let v else {
+            if missingSince == 0 { missingSince = t }
+            if t - missingSince > 20_000 { Log.write("dictionary: the text box could not be read any longer"); finish() }
+            return
+        }
+        missingSince = 0
         // Whole only if the box was read after the last letter, before Return emptied it.
         let sent = t - returnAt < 1500 && readAt > keyAt + 40
         hand(trail.read(v, at: t, sent: sent))

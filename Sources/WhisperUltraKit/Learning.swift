@@ -20,13 +20,13 @@ public enum Learning {
     /// real name that was left standing in an older recording ("Marianna") is not replaced because of it; the new name is learned all the same.
     public static func lesson(_ note: VoiceNote, meant: String, others: [VoiceNote], settings: Settings, edit: Edit? = nil) -> Lesson {
         let heardText = note.heardWords.map(\.text).joined(separator: " ")
-        var out = edit?.swaps.isEmpty == true ? Lesson() : lesson(note, meant: edit.flatMap { put($0.swaps, into: heardText) } ?? meant, others: others, settings: settings, real: Set((edit?.swaps ?? []).filter(\.known).map { Polish.key($0.heard) }), edited: edit != nil)
+        var out = edit?.swaps.isEmpty == true ? Lesson() : lesson(note, meant: edit.flatMap { put($0.swaps, into: heardText) } ?? meant, others: others, settings: settings, real: Set((edit?.swaps ?? []).filter(\.known).map { Polish.key($0.heard) }), coined: Set((edit?.swaps ?? []).filter(\.coined).map { Polish.key($0.meant) }), edited: edit != nil)
         for w in edit?.words ?? [] where !out.entries.contains(where: { $0.id == w.lowercased() }) {
             if let e = safe(DictionaryEntry(term: w), unlessSeenBefore: true, repeated: false, note: note, full: out.full.isEmpty ? heardText : out.full, past: others.filter { $0.id != note.id }, settings: settings, plus: out.entries) { out.entries.append(e) }
         }
         return out
     }
-    private static func lesson(_ note: VoiceNote, meant: String, others: [VoiceNote], settings: Settings, real: Set<String>, edited: Bool) -> Lesson {
+    private static func lesson(_ note: VoiceNote, meant: String, others: [VoiceNote], settings: Settings, real: Set<String>, coined: Set<String>, edited: Bool) -> Lesson {
         var out = Lesson()
         let heard = ContextPolish.tokenizeWords(note.heardWords.map(\.text).joined(separator: " "))
         let wanted = ContextPolish.tokenizeWords(meant)
@@ -56,7 +56,7 @@ public enum Learning {
             changes(ContextPolish.tokenizeWords(n.heardWords.map(\.text).joined(separator: " ")), ContextPolish.tokenizeWords(n.full ?? n.meant ?? ""))
         }
         for c in found {
-            guard let e = entry(c, startsSentence: target.first == c.meant.first, pastChanges),
+            guard let e = entry(c, startsSentence: target.first == c.meant.first, coined: coined.contains(Polish.key(c.meant.joined())), pastChanges + [found.filter { $0 != c }]),
                   !written.contains(" " + e.entry.term + " ") || !e.entry.aliases.isEmpty else { continue }
             if written.contains(" " + e.entry.term + " ") { continue }          // it already comes out right
             func check(_ x: DictionaryEntry) -> DictionaryEntry? { safe(x, unlessSeenBefore: e.risky || x.aliases.contains { real.contains(Polish.key($0)) }, repeated: e.repeated, note: note, full: out.full, past: past, settings: settings, plus: out.entries) }
@@ -130,7 +130,7 @@ public enum Learning {
 
     // MARK: From a change to a rule
 
-    private static func entry(_ c: Change, startsSentence: Bool, _ past: [[Change]]) -> (entry: DictionaryEntry, risky: Bool, repeated: Bool)? {
+    private static func entry(_ c: Change, startsSentence: Bool, coined: Bool, _ past: [[Change]]) -> (entry: DictionaryEntry, risky: Bool, repeated: Bool)? {
         guard (1...3).contains(c.heard.count), (1...3).contains(c.meant.count) else { return nil }
         var term = c.meant.joined(separator: " "), heard = c.heard.joined(separator: " ")
         for s in ["'s", "’s"] where term.hasSuffix(s) {
@@ -144,9 +144,9 @@ public enum Learning {
 
         // A name or a term.
         if ContextPolish.looksLikeLearnWorthyTerm(term), !term.allSatisfy({ $0.isNumber || ":.,".contains($0) }) {
-            guard ContextPolish.isPlausibleMishearing(heard: heard, fixed: term) else { return nil }
+            guard soundsLike(heard, term) else { return nil }
             // An ordinary word became an unknown one in small letters: far more likely a slip while typing than a name.
-            let strong = term.contains { $0.isNumber || ".@".contains($0) } || term.dropFirst().contains(where: \.isUppercase)
+            let strong = coined || term.contains { $0.isNumber || ".@".contains($0) } || term.dropFirst().contains(where: \.isUppercase)
                 || (term.first?.isUppercase == true && !startsSentence)
             if heardOrdinary, !strong { return nil }
             if Polish.key(heard) == Polish.key(term) { return (DictionaryEntry(term: term), false, true) }
@@ -155,15 +155,17 @@ public enum Learning {
             return (DictionaryEntry(term: term, aliases: [heard]), heardOrdinary, again > 0)
         }
         // Two ordinary words mixed up ("voice others" for "voice words"): only together with their neighbour, and only the second time.
-        guard again > 0, heardOrdinary, c.heard.count <= 2, c.meant.count <= 2 else { return nil }      // the same slip twice says enough
+        // The second time may be next to another word; then no older recording may be touched by it.
+        let twice = again > 0 || past.contains { $0.contains { pair($0) == pair(c) } }
+        guard twice, heardOrdinary, c.heard.count <= 2, c.meant.count <= 2 else { return nil }      // the same slip twice says enough
         func good(_ w: String?) -> String? { w.flatMap { $0.count >= 4 && isOrdinary($0) && !Polish.isFunctionWord($0) ? $0.lowercased() : nil } }
-        if let b = good(c.before) { return (DictionaryEntry(term: b + " " + term.lowercased(), aliases: [b + " " + heard.lowercased()]), true, true) }
-        if let a = good(c.after) { return (DictionaryEntry(term: term.lowercased() + " " + a, aliases: [heard.lowercased() + " " + a]), true, true) }
+        if let b = good(c.before) { return (DictionaryEntry(term: b + " " + term.lowercased(), aliases: [b + " " + heard.lowercased()]), true, again > 0) }
+        if let a = good(c.after) { return (DictionaryEntry(term: term.lowercased() + " " + a, aliases: [heard.lowercased() + " " + a]), true, again > 0) }
         return nil
     }
+    private static func pair(_ c: Change) -> [String] { [c.heard, c.meant].map { $0.map(Polish.key).joined(separator: " ") } }
     private static func same(_ a: Change, _ b: Change) -> Bool {
-        func k(_ w: [String]) -> String { w.map(Polish.key).joined(separator: " ") }
-        guard k(a.heard) == k(b.heard), k(a.meant) == k(b.meant) else { return false }
+        guard pair(a) == pair(b) else { return false }
         if a.meant.contains(where: { !isOrdinary($0) }) { return true }
         return (a.before != nil && Polish.key(a.before!) == Polish.key(b.before ?? "")) || (a.after != nil && Polish.key(a.after!) == Polish.key(b.after ?? ""))
     }

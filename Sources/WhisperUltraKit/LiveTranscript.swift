@@ -39,7 +39,8 @@ public final class LiveTranscript {
     private var base = 0
     private var cut = 0.0
     // Cohere window cache: completed windows decoded once and reused for the rest of the recording (including JA/ZH pause windows)
-    private var cohereFrozen: [Range<Int>: (tokens: [Int], confs: [Float])] = [:]
+    private var cohereFrozen: [Range<Int>: (tokens: [Int], confs: [Float], muted: [Range<Int>])] = [:]
+    private var muted: [Range<Int>] = []        // what the words so far leave out, because somebody else said it
     // Japanese and Chinese are written without spaces. Known at once when the language is chosen; with "Automatic" it is
     // seen in the first finished stretch.
     private var spaceless: Bool?
@@ -68,6 +69,12 @@ public final class LiveTranscript {
     /// Reads everything up to `end` and returns all words so far.
     @discardableResult
     public func pass(to end: Int, final: Bool, aborted: () -> Bool = { false }) throws -> [Word] {
+        let now = sound.muted
+        if now != muted {
+            // Words that were heard before it was clear who said them must not come back from memory.
+            if case .cohere = recognizer {} else { kept = []; base = 0; cut = 0; words = [] }
+            muted = now; readTo = 0
+        }
         switch recognizer {
         case .cohere(let models, let mel):
             return try passCohere(to: end, models: models, mel: mel, aborted: aborted)
@@ -96,14 +103,16 @@ public final class LiveTranscript {
             if aborted() { throw CancellationError() }
             let winTokens: [Int]
             let winConfs: [Float]
-            let isCompleted = rangeIdx < ranges.count - 1
-            if isCompleted, let cached = cohereFrozen[range] {
+            let isCompleted = rangeIdx < ranges.count - 1, silent = muted.filter { $0.overlaps(range) }.map { $0.clamped(to: range) }
+            // Nothing but somebody else: silence, and a model that is given silence makes up words.
+            if silent.reduce(0, { $0 + $1.count }) >= range.count - 3200 { continue }
+            if isCompleted, let cached = cohereFrozen[range], SoundBuffer.apart(cached.muted, silent) <= 2400 {
                 winTokens = cached.tokens
                 winConfs = cached.confs
             } else {
                 var x = sound.copy(range.lowerBound, range.upperBound)
                 if x.isEmpty { continue }
-                Loudness.normalise(&x)
+                Loudness.normalise(&x, gaps: !silent.isEmpty)
                 // Only pad edges that actually start or end right on speech (e.g. cold-mic immediate speech or abrupt key-up),
                 // leaving clips with natural lead-in/tail untouched so Conformer alignment on faint whispers never shifts.
                 let edgeWin = min(1600, x.count / 4)
@@ -128,7 +137,7 @@ public final class LiveTranscript {
                     mel: mel, computeConfidences: true, hints: hints, aborted: aborted)
                 winTokens = res.tokenIds
                 winConfs = res.confidences
-                if isCompleted { cohereFrozen[range] = (winTokens, winConfs) }
+                if isCompleted { cohereFrozen[range] = (winTokens, winConfs, silent) }
             }
             if spaceless == nil, isCompleted {
                 let first = CoherePipeline.detokenizeWords(winTokens, confidences: winConfs, vocabulary: models.vocabulary)
@@ -153,8 +162,13 @@ public final class LiveTranscript {
                 let m = CoherePipeline.mergeTokensWithConfidences(
                     prefix: mergedTokens, prefixConf: mergedConfs,
                     suffix: winTokens, suffixConf: winConfs)
-                mergedTokens = m.tokens
-                mergedConfs = m.confidences
+                if m.tokens.count == mergedTokens.count + winTokens.count, mergedConfs.count == mergedTokens.count, winConfs.count == winTokens.count, let cut = Self.sameWords(mergedTokens, winTokens, models.vocabulary) {
+                    mergedTokens = Array(mergedTokens[..<cut.keep]) + winTokens[cut.skip...]
+                    mergedConfs = Array(mergedConfs[..<cut.keep]) + winConfs[cut.skip...]
+                } else {
+                    mergedTokens = m.tokens
+                    mergedConfs = m.confidences
+                }
             }
         }
         let raw = spaceless == true ? Self.joinSpaceless(pieces)
@@ -164,6 +178,32 @@ public final class LiveTranscript {
         passes += 1
         trace?(String(format: "cohere 0–%.1f (%d win): ", Double(end) / Double(Self.rate), ranges.count) + words.map(\.text).joined(separator: " "))
         return words
+    }
+
+    /// Where two overlapping stretches say the same, when capitals or punctuation differ ("apples. Number two" and "apples, number two").
+    /// Letters are compared, because the same word is cut into other pieces when it begins with a capital.
+    static func sameWords(_ a: [Int], _ b: [Int], _ vocabulary: [Int: String]) -> (keep: Int, skip: Int)? {
+        func letters(_ t: ArraySlice<Int>) -> [(at: Int, c: Character, last: Bool)] {
+            t.indices.flatMap { i in
+                let s = (vocabulary[t[i]] ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+                return s.enumerated().map { (i, $1, $0 == s.count - 1) }
+            }
+        }
+        let x = letters(a.suffix(40)), y = letters(b.prefix(40))
+        guard !x.isEmpty, !y.isEmpty else { return nil }
+        var best = 0, end = (0, 0), row = [Int](repeating: 0, count: y.count + 1)
+        for i in 1...x.count {
+            var before = 0
+            for j in 1...y.count {
+                let old = row[j]
+                row[j] = x[i - 1].c == y[j - 1].c ? before + 1 : 0
+                if x[i - 1].last, y[j - 1].last, row[j] > best || (row[j] == best && best > 0 && i > end.0) { best = row[j]; end = (i, j) }
+                before = old
+            }
+        }
+        // Four seconds hold about 100 letters. Anything farther apart is somebody repeating themselves.
+        guard best >= 14, x.count - end.0 + end.1 <= 100 else { return nil }
+        return (x[end.0 - 1].at + 1, y[end.1 - 1].at + 1)
     }
 
     /// Deterministic pause-aligned windowing for Cohere talks over 14 s: finds the quietest 240 ms valley in
@@ -183,7 +223,7 @@ public final class LiveTranscript {
             let searchLo = start + cohereChunkLo
             let searchHi = start + cohereChunkHi
             var bestCut = start + (cohereChunkLo + cohereChunkHi) / 2
-            let steps = Loudness.steps(sound.copy(searchLo, searchHi))
+            let steps = Loudness.steps(sound.copy(searchLo, searchHi, whole: true))      // the same cuts, whoever is left out
             if steps.count >= 12 {
                 var bestEnergy = Float.greatestFiniteMagnitude
                 for i in 0...(steps.count - 12) {
@@ -225,7 +265,7 @@ public final class LiveTranscript {
     private static func placeWordsOnTimeline(_ raw: [(text: String, confidence: Float)], audioEnd: Int, sound: SoundBuffer) -> [Word] {
         guard !raw.isEmpty else { return [] }
         let totalDur = Double(audioEnd) / Double(rate)
-        let steps = Loudness.steps(sound.copy(0, audioEnd))
+        let steps = sound.steps(to: audioEnd)
         let sorted = steps.sorted()
         let floor = sorted.isEmpty ? 0 : sorted[sorted.count * 15 / 100]
         let peak = sorted.isEmpty ? 0 : sorted[sorted.count * 95 / 100]
@@ -256,7 +296,7 @@ public final class LiveTranscript {
             let stop = min(end, base + windowMax)
             var x = sound.copy(base, stop)
             if x.isEmpty { return words }
-            Loudness.normalise(&x)
+            Loudness.normalise(&x, gaps: !muted.isEmpty)
             let box = SyncBox<Result<UnifiedAsrManager.TranscriptionWithTimings, Error>>()
             let sem = DispatchSemaphore(value: 0)
             Task.detached(priority: .userInitiated) {
@@ -308,7 +348,7 @@ public final class LiveTranscript {
             let stop = min(end, base + Self.parakeetWindowMax)
             var x = sound.copy(base, stop)
             if x.isEmpty { return words }
-            Loudness.normalise(&x)
+            Loudness.normalise(&x, gaps: !muted.isEmpty)
             let found = try look(at: x, engine: engine, final: final, aborted: aborted)
             let fresh = Self.join(kept, found.filter { $0.start >= cut })
             trace?(String(format: "%.1f–%.1f cut %.2f: ", Double(base) / 16_000, Double(stop) / 16_000, cut)
@@ -400,11 +440,13 @@ public final class LiveTranscript {
         return out.filter { !$0.text.isEmpty }
     }
 
+    /// The last pass read exactly this much, and left out the same people.
+    func isRead(to end: Int) -> Bool { readTo == end && sound.muted == muted }
     /// True when the last pass already holds every word: the last word ended a while before that pass, and everything
     /// since then is far quieter than the voice. In a loud place this is never true, and one more pass is made.
     /// For Cohere (synthetic timeline), only reuse when <= 100 ms of new audio arrived since the last preview pass.
     public func isComplete(at end: Int) -> Bool {
-        guard passes > 0, let last = words.last, readTo <= end, end - readTo < 2 * Self.rate else { return false }
+        guard passes > 0, sound.muted == muted, let last = words.last, readTo <= end, end - readTo < 2 * Self.rate else { return false }
         if case .cohere = recognizer, end - readTo > 1600 { return false }
         guard Double(readTo) / Double(Self.rate) - last.end > 0.35 else { return false }
         let voice = Loudness.steps(sound.copy(Int(words[max(0, words.count - 12)].start * Double(Self.rate)), Int(last.end * Double(Self.rate)) + 1600)).sorted()

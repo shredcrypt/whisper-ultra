@@ -61,12 +61,16 @@ import SwiftUI
         if let last = app.history.first(where: { !$0.text.isEmpty }) {
             add("Copy last text", #selector(copyLast))
             let i = NSMenuItem(title: "“" + last.text.prefix(48) + (last.text.count > 48 ? "…" : "") + "”", action: nil, keyEquivalent: ""); m.addItem(i)
+            if app.history.first.map(app.canPutBack) == true { add("That was me", #selector(thatWasMe)) }
             m.addItem(.separator())
         }
+        add("Only my voice", #selector(ownVoice)); m.items.last?.state = app.settings.onlyMyVoice ? .on : .off
         add("Settings and history…", #selector(open), ",")
         add("Quit Whisper Ultra", #selector(quit), "q")
     }
     @objc private func copyLast() { if let t = app.history.first(where: { !$0.text.isEmpty })?.text { app.paster.copy(t) } }
+    @objc private func thatWasMe() { if let h = app.history.first { app.thatWasMe(h.id) } }
+    @objc private func ownVoice() { app.toggleOwnVoice() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func open() { openWindow() }
 

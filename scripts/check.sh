@@ -9,6 +9,8 @@ run() { names+=($1); (export WHISPER_ULTRA_HOME=$(mktemp -d); "${@:2}" > $out/$1
 run rules .build/release/WhisperUltraCheck rules
 run learning .build/release/WhisperUltraCheck learn
 run names .build/release/WhisperUltraCheck hints
+run voice-1 .build/release/WhisperUltraCheck voice 1
+run voice-2 .build/release/WhisperUltraCheck voice 2
 run paste .build/release/WhisperUltra --check-paste
 run history .build/release/WhisperUltra --check-history
 bad=0

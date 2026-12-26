@@ -1,4 +1,5 @@
-// Checks for everything that doesn't need a person: WhisperUltraCheck rules | live <manifest> <n> | long <manifest>
+// Checks for everything that doesn't need a person. Without recordings: rules | learn | hints | voice.
+// With your own (a manifest is a JSON list of { cond, path, ref, dur }): live <manifest> <n> | long <manifest> | own <scenes> <list> <out> | own-live <scenes> <list>
 import AVFoundation
 import FluidAudio
 import Foundation
@@ -374,6 +375,8 @@ case "rules":
         longAudio[i] = (i / 16_000) % 5 == 0 ? 0.0002 : Float(sin(Double(i) * 0.1)) * 0.08
     }
     sb.append(longAudio)
+    let long = SoundBuffer(); long.append((0..<250_123).map { _ in Float.random(in: -0.3...0.3) }); long.muted = [31_000..<33_500, 90_000..<120_000]
+    for end in [100, 32_000, 64_001, 250_123, 300_000] where long.steps(to: end) != Loudness.steps(long.copy(0, end)) { bad += 1; print("WRONG  loudness in pieces is not the same as in one go, \(end)") }
     let r16 = LiveTranscript.coherePauseRanges(count: 16 * 16_000, sound: sb)
     let r32 = LiveTranscript.coherePauseRanges(count: 32 * 16_000, sound: sb)
     let r54 = LiveTranscript.coherePauseRanges(count: 54 * 16_000, sound: sb)
@@ -619,6 +622,9 @@ case "mic":
     exit(0)
 case "learn": LearnCheck.run()
 case "volume": LearnCheck.volume()
+case "voice": try VoiceCheck.run(args.count > 2 && args[2] == "2" ? 2 : 1)
+case "own": try ownCheck(args[2], args[3], args[4])
+case "own-live": try ownLive(args[2], args[3], args.count > 4); exit(0)
 case "mine", "talk":
     // mine | talk <wav> <language> <text file> …
     func ready(_ s: Settings) -> SpeechEngine {
@@ -630,5 +636,5 @@ case "mine", "talk":
     let e = ready(Settings())
     for i in stride(from: 2, to: args.count - 2, by: 3) { LearnCheck.talk(e, load(args[i]), args[i + 1], (try? String(contentsOfFile: args[i + 2], encoding: .utf8)) ?? "") }
     exit(0)
-default: print("rules | learn | volume | mine | talk | live | again | long | names | hints | blank | mic")
+default: print("rules | learn | voice | own | own-live | volume | mine | talk | live | again | long | names | hints | blank | mic")
 }

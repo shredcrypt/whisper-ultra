@@ -175,7 +175,7 @@ struct Bars: View {
         model.reset(); show(.message(text))
         let w = DispatchWorkItem { [weak self] in self?.close() }
         hide = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, max(3, Double(text.count) * 0.065)), execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, max(2, Double(text.count) * 0.065)), execute: w)
     }
     func close() { hide?.cancel(); hide = nil; model.phase = .hidden; model.reset(); panel.orderOut(nil) }
 }

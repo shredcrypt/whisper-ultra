@@ -14,7 +14,8 @@ Everything happens on your Mac. No account, no cloud, no subscription, and your 
 - **You can talk right away.** For 2 minutes after a dictation it also has the 0.4 seconds before you pressed the key, so nothing at the start is lost. After a longer break, start talking when the bars light up: usually within 0.1 seconds, now and then 0.3 (the microphone is off in between, so it doesn't listen all day). You can keep it ready longer, or always, in Settings.
 - **Your last word stays whole.** After you let go it listens on until you're really done, so a final "t" or "k" is still there.
 - **Lists write themselves.** Say "grocery list, milk, eggs and bread" and you get bullets. Say "one, call the bank, two, send the invoice" and you get a numbered list.
-- **It learns from your edits.** Fix a misheard name right where you dictated it and it gets it right the next time. It can tell a mishearing from you changing your mind: "Pemans" → "Pamance" counts, "Monday" → "Tuesday" doesn't.
+- **Only your voice.** It gets to know how you sound and leaves out what other people say, so the table next to you doesn't end up in your text. It keeps getting better with dictations where yours is the only voice. Want a friend to try it? Turn off "Only my voice" in the menu bar or in Settings.
+- **It learns from your edits.** Fix a misheard name right where you dictated it, it gets it right the next time, and a small pop-up tells you what it learned. It can tell a mishearing from you changing your mind: "Pemans" → "Pamance" counts, "Monday" → "Tuesday" doesn't.
 - **History with a box under every text.** Type what you really meant, press Return, and it tells you what it learned. You can undo it.
 - **Your names, spelled right.** It listens for the names in your dictionary in the sound itself. Misspellings you add, or that it learned from your fixes, are also changed in the finished text.
 - **Say it wrong, fix it out loud.** "Meet at 3, wait no, 4" becomes "Meet at 4". "Scratch that" takes back the last sentence. What you took back stays in the history.
@@ -35,7 +36,7 @@ scripts/install.sh
 open "/Applications/Whisper Ultra.app"
 ```
 
-The script builds the app, puts it in Applications and downloads the speech model (about 450 MB, once). Then the app shows you two things to allow:
+The script builds the app, puts it in Applications and downloads the speech model (about 450 MB, once). On its first start the app gets one more small model that tells voices apart (13 MB). Then the app shows you two things to allow:
 
 1. **Microphone**, so it can hear you.
 2. **Accessibility** (in System Settings), so the key works in every app and the text lands where you type.
@@ -44,12 +45,13 @@ It sits in the menu bar and opens at login (you can switch that off in Settings)
 
 **To update:** `git pull`, run `scripts/install.sh` again, then quit and reopen the app. Without an Apple signing certificate you allow both things again after an update (macOS then sees every build as a new app). Use the "Open Settings" button in the app for that: it clears the old entry first, which otherwise looks switched on but does nothing. If you have Xcode, a free certificate from Xcode → Settings → Accounts saves you this step.
 
-**To remove it:** quit it and delete the app, `~/Library/Application Support/Whisper Ultra` (your words and recordings) and `~/Library/Application Support/FluidAudio/Models/cohere-transcribe-2.0-nano` (the speech model).
+**To remove it:** quit it and delete the app, `~/Library/Application Support/Whisper Ultra` (your words and recordings) and, in `~/Library/Application Support/FluidAudio/Models`, the folders `cohere-transcribe-2.0-nano` and `whisper-ultra-voice` (the models). If you tried the Parakeet models too, their folders are in the same place. The log is in `~/Library/Logs/Whisper Ultra`.
 
 ## Your data
 
-- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only thing the app downloads is the speech model.
+- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only things the app downloads are the speech model and the small voice model.
 - **Recordings are on by default** (so you can play a dictation back, and so your corrections have the real sound next to them). They take about 1 MB a minute and stop at 5 GB. Change the limit, turn them off or delete them all in Settings. The oldest go first; ones you corrected stay.
+- What it knows about your voice is a list of numbers in `voice-profile.json` in that folder. It never leaves your Mac, and there's no sound in it. "Learn my voice again" in Settings clears it. While "Only my voice" is off, nothing is learned from voices or edits (so a friend trying the app doesn't leave their voice or their names behind).
 - To learn from an edit it looks only at the text box it typed into, for about four minutes, and keeps nothing but the sentence you dictated. It never notes which letters you type. From the keyboard it only picks out Return, Escape and your dictation key.
 - Names on your screen help it spell. That can be switched off too, and none of it is saved.
 - The log (`~/Library/Logs/Whisper Ultra/whisper-ultra.log`) has times and errors, never your words.
@@ -61,9 +63,10 @@ Measured on a MacBook Air M4 with 16 GB. The recordings are my own test mix of p
 | Speed and memory | |
 |---|---|
 | Letting go → text ready, 25 dictations played in real time | median **133 ms**, slowest 276 ms |
-| The same after talking for over a minute | 125–221 ms |
+| The same after talking for over a minute | 124–251 ms |
+| The same 7 short dictations with "Only my voice" on / off | median 219 / 193 ms |
 | First words on screen after pressing the key | about 0.5 s |
-| Memory while loaded and dictating | 62–119 MB (about 160 MB for a moment right after loading) |
+| Memory while loaded and dictating, also after talking for over a minute, with "Only my voice" on | 62–119 MB (about 160 MB for a moment right after loading) |
 | For comparison, from their own logs on the same Mac (median) | Wispr Flow 929 ms, Handy 1340 ms |
 
 Pasting comes on top: 10 to 50 ms, depending on the app.
@@ -74,12 +77,21 @@ Pasting comes on top: 10 to 50 ms, depending on the app.
 | Whisper, quiet / very faint | 2.7% / 2.5% |
 | Whisper, café noise 10 dB / 5 dB below the whisper / equally loud | 5.2% / 6.1% / 13.2% |
 | Normal voice, café noise 5 dB below the voice / equally loud | 7.7% / 17.5% |
-| Talks of over a minute | 4.8% |
+| Talks of over a minute | 4.3% |
 | Sentences with names, without → with the names in the dictionary | 5.9% → 1.7% |
+
+| "Only my voice", 190 test scenes: my own dictations mixed with public recordings of strangers | |
+|---|---|
+| Me alone, quiet or in café noise up to equally loud: speech lost | 0% |
+| Taking turns with others: my speech lost / theirs left out | 0.7% / 86–90% |
+| Only somebody else talks: left out | 94% quiet, 81% in a café |
 
 Good to know:
 
-- Of 60 pieces of pure café chatter, 5 still typed a short sentence (other people's speech is real speech, so it can't always tell it isn't yours).
+- "Only my voice" needs about 3 dictations, 20 seconds in all, to know you (until then everybody is typed). If you already have recordings, it learns from those right away.
+- When in doubt, it keeps the words (losing yours would be worse than a stray one from the next table). That goes for remarks under a second or so, for whispers it can't place, and for somebody talking at the very same moment as you.
+- Did it leave you out? Click "That was me" in the menu or in the history: the whole text comes back and it's copied. If yours is the only voice in the recording, it learns that this is you too.
+- With "Only my voice" off, 5 of 60 pieces of pure café chatter still typed a short sentence (other people's speech is real speech).
 - Learning means names and spellings. The speech model itself doesn't change (that needs hours of corrected recordings; every correction is kept next to its sound, so that door is open).
 - Self-corrections, lists and learning are English only (their rules are written for English). Dictation itself works in 14 languages, or 25 European ones with Parakeet v3.
 
@@ -89,13 +101,14 @@ Good to know:
 2. **Speech model.** Cohere Transcribe 2.0 Nano runs on the Mac's Neural Engine through a trimmed, extended copy of [FluidAudio](https://github.com/FluidInference/FluidAudio). Work starts while you're still talking, so there's little left to do when you let go.
 3. **Names.** Wherever a dictionary name could start, the model tries to spell it and its own probabilities decide if it fits the sound. Only a name that fits from start to end is kept.
 4. **Long talks** are cut at pauses, so letting go only reads the last few seconds.
-5. **Noise.** Unsure text is held back and stays in the history, and a model that gets stuck repeating itself is stopped.
-6. **Writing rules** for numbers, lists, self-corrections, snippets and spacing. Plain code, no chatbot rewriting you (an optional tidy-up by Apple's text model on your Mac is off by default, because it adds a second or two).
-7. **Paste.** Your clipboard is put back afterwards, and if there was no text box, it tells you.
+5. **Voices.** Two small models listen along: one hears who speaks when, the other turns each voice into 256 numbers and compares them with yours. What is surely somebody else is silenced before the speech model reads it.
+6. **Noise.** Unsure text is held back and stays in the history, and a model that gets stuck repeating itself is stopped.
+7. **Writing rules** for numbers, lists, self-corrections, snippets and spacing. Plain code, no chatbot rewriting you (an optional tidy-up by Apple's text model on your Mac is off by default, because it adds a second or two).
+8. **Paste.** Your clipboard is put back afterwards, and if there was no text box, it tells you.
 
 ## Checks
 
-`scripts/check.sh` tests the rules, learning, names, pasting and the history window in about half a minute. It needs no microphone and types nowhere. With your own recordings, `WhisperUltraCheck` measures more: `live`, `long`, `names`, `mine`, `volume`.
+`scripts/check.sh` tests the rules, learning, names, voices, pasting and the history window in about a minute. It needs no microphone and types nowhere (the people in the voice test are the Mac's own computer voices, written to files). With your own recordings, `WhisperUltraCheck` measures more: `live`, `long`, `names`, `mine`, `volume`, `own`, `own-live`.
 
 ## License
 

@@ -144,8 +144,8 @@ import WhisperUltraKit
     }
 
     /// Reads the current value of the previously focused element (if it still responds).
-    nonisolated static func readFieldValue(of element: AXUIElement) -> String? {
-        AXUIElementSetMessagingTimeout(element, 0.025)
+    nonisolated static func readFieldValue(of element: AXUIElement, wait: Float = 0.025) -> String? {
+        AXUIElementSetMessagingTimeout(element, wait)
         return copyString(element, kAXValueAttribute as CFString)
     }
 

@@ -30,6 +30,8 @@ public final class Dictation: @unchecked Sendable {
         public var raw: [LiveTranscript.Word] = []         // as the model heard it, before `Polish`
         public var contextID: UUID?                        // links back to the ScreenContext captured at key down
         public var oneLine: String? = nil                  // the same without line breaks, when `text` holds a list
+        public var others = 0.0                            // seconds left out, because somebody else said them
+        public var whole: SoundBuffer? = nil               // then: everything that was recorded, to put it back
         public init(text: String, seconds: Double, words: Int, releasedAt: Double, readyAt: Double, reused: Bool, sound: [Float], heard: String? = nil,
                     missing: String? = nil, recording: SoundBuffer? = nil, raw: [LiveTranscript.Word] = [], contextID: UUID? = nil) {
             self.text = text; self.seconds = seconds; self.words = words; self.releasedAt = releasedAt; self.readyAt = readyAt; self.reused = reused; self.sound = sound
@@ -40,12 +42,14 @@ public final class Dictation: @unchecked Sendable {
         case started(warm: Bool, sessionID: UUID), live(Double, String)     // microphone on, ms after the key press, device name
         case level(Float), words([LiveTranscript.Word]), locked, finishing
         case finished(Result), unsure(Result), nothingHeard(Result? = nil), cancelled, problem(String)
+        case stranger(Result)                              // only somebody else spoke; the text holds what they said
         case wordless(Result, String)                      // comes just before `nothingHeard` or `problem`: a recording without text, and why
     }
     public struct About: Sendable {
         public var test: Bool                       // this one was the microphone test in Settings
         public var recording: Bool                  // a newer dictation is being recorded right now
         public var sessionID: UUID?                 // which dictation session this event belongs to
+        public init(test: Bool, recording: Bool, sessionID: UUID?) { self.test = test; self.recording = recording; self.sessionID = sessionID }
     }
     /// The last pass, begun while the microphone still listens for a last sound. It counts only if nothing more was said.
     private final class Head: Sendable { let at: Int; let abort = Atomic<Bool>(false); init(at: Int) { self.at = at } }
@@ -61,6 +65,13 @@ public final class Dictation: @unchecked Sendable {
         var recentLevels: [Float] = [], levelFrames = 0
         var polish: Polish, language: String, cleanMode: Bool, cutOff = false
         var contextID: UUID?, screen: [String] = []
+        var follower: OwnVoice.Follower?
+        /// Leaves out what is known to come from somebody else. Speech thread only; small changes at the edges are not worth another pass.
+        func leaveOut(_ v: WhoSpeaks.Verdict) {
+            let new = v.onlyOthers && released != nil ? [] : v.others, old = sound.muted
+            guard new != old else { return }
+            if SoundBuffer.apart(new, old) > 2400 { sound.muted = new }
+        }
         init(pressed: Double, polish: Polish, language: String, cleanMode: Bool, test: Bool) {
             self.pressed = pressed; self.polish = polish; self.language = language; self.cleanMode = cleanMode; self.test = test
         }
@@ -74,7 +85,7 @@ public final class Dictation: @unchecked Sendable {
     public var onEvent: ((Event, About) -> Void)?
 
     private let queue = DispatchQueue(label: "whisper-ultra.dictation", qos: .userInteractive)
-    private let engine: SpeechEngine, mic: SoundSource
+    private let engine: SpeechEngine, mic: SoundSource, voice: OwnVoice?
     private var settings: Settings, polish: Polish
     private var session: Session?                  // the one being recorded
     private var finishing: [Session] = []          // recorded, their text is on its way, oldest first
@@ -86,8 +97,8 @@ public final class Dictation: @unchecked Sendable {
     /// Read by the keyboard thread: is Escape ours right now?
     public let isActive = Atomic<Bool>(false)
 
-    public init(engine: SpeechEngine, mic: SoundSource, settings: Settings) {
-        self.engine = engine; self.mic = mic; self.settings = settings; polish = Polish(settings: settings)
+    public init(engine: SpeechEngine, mic: SoundSource, settings: Settings, voice: OwnVoice? = nil) {
+        self.engine = engine; self.mic = mic; self.voice = voice; self.settings = settings; polish = Polish(settings: settings)
         mic.onSound = { [weak self] p, stamp in
             guard let self else { return }
             let x = Array(p)
@@ -205,6 +216,7 @@ public final class Dictation: @unchecked Sendable {
         emit(.started(warm: warm, sessionID: s.id), s)
         let set = settings
         if !set.rawAudio {
+            if set.onlyMyVoice { voice?.wake(); s.follower = voice?.follow(s.sound) }
             engine.thread.run { [self] in
                 // Wakes a sleeping model and the Neural Engine while the first word is being said.
                 if engine.recognizer == nil { if SpeechEngine.isDownloaded(set.model) { engine.load(set) } }
@@ -286,6 +298,8 @@ public final class Dictation: @unchecked Sendable {
         s.head = h
         engine.thread.run { [self] in
             guard !h.abort.load(ordering: .relaxed), !s.ended.load(ordering: .relaxed), let t = transcript(s, set, screen) else { return }
+            // With somebody else around, the last word on who said what is worth waiting for: another pass would take longer.
+            if let f = s.follower { s.leaveOut(s.sound.muted.isEmpty ? f.verdict : f.final()) }
             _ = try? t.pass(to: h.at, final: true, aborted: { h.abort.load(ordering: .relaxed) || s.ended.load(ordering: .relaxed) })
         }
     }
@@ -306,6 +320,7 @@ public final class Dictation: @unchecked Sendable {
             emit(.problem("The microphone is not sending any sound. Check that it isn't muted, and that Whisper Ultra may use it in System Settings → Privacy & Security → Microphone."), s)
             return
         }
+        s.follower?.look(to: s.sound.count, new: 24_000)
         let interval: Double = settings.model == .cohere2Nano ? 340 : 260
         guard settings.streaming, !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= interval else { return }
         let n = s.sound.count
@@ -314,6 +329,7 @@ public final class Dictation: @unchecked Sendable {
         let pol = s.polish, set = settings, screen = s.screen
         engine.thread.run { [self] in
             defer { queue.async { s.busy = false } }
+            if let v = s.follower?.verdict { s.leaveOut(v) }
             guard let t = transcript(s, set, screen), let words = try? t.pass(to: n, final: false, aborted: { s.abort.load(ordering: .relaxed) }) else { return }
             engine.markUsed()
             let shown = pol.run(words)
@@ -336,6 +352,7 @@ public final class Dictation: @unchecked Sendable {
         s.updateFloorAndPeak()
         s.abort.store(true, ordering: .relaxed)    // a preview still running is out of date now
         emit(.finishing, s)
+        s.follower?.look(to: s.sound.count, new: 0)
         if s.sound.count == 0, t - s.pressed < 120 { end(s); emit(.cancelled, s) }
     }
     /// The recording is complete: work out the text, and leave the key free for the next one.
@@ -365,13 +382,15 @@ public final class Dictation: @unchecked Sendable {
             if n == 0 { deliver(missing.map { .problem($0) } ?? .nothingHeard()); return }
             if set.rawAudio {
                 let ready = nowMs()
-                let r = Result(text: "", seconds: seconds, words: 0, releasedAt: released, readyAt: ready, reused: false, sound: s.sound.copy(0, n), heard: nil, missing: missing, contextID: ctxID)
+                let r = Result(text: "", seconds: seconds, words: 0, releasedAt: released, readyAt: ready, reused: false, sound: s.sound.copy(0, n, whole: true), heard: nil, missing: missing, contextID: ctxID)
                 deliver(.finished(r))
                 return
             }
             if s.transcript == nil, engine.recognizer == nil, engine.state == .asleep || engine.state == .missing, SpeechEngine.isDownloaded(set.model) { engine.load(set) }
             guard let t = transcript(s, set, screen) else { deliver(.problem(notReady), wordless: "The speech model was not ready"); return }
-            let start = nowMs(), reused = head.map { t.readTo == $0.at && !$0.abort.load(ordering: .relaxed) } == true || t.isComplete(at: n)
+            let verdict = s.follower?.final()
+            if let verdict { s.leaveOut(verdict) }
+            let start = nowMs(), reused = head.map { t.isRead(to: $0.at) && !$0.abort.load(ordering: .relaxed) } == true || t.isComplete(at: n)
             var words = t.words
             if !reused {
                 do { words = try t.pass(to: n, final: true); engine.markUsed() } catch {
@@ -380,12 +399,23 @@ public final class Dictation: @unchecked Sendable {
                     missing = missing ?? "Something went wrong at the end, so the last words may be missing."
                 }
             }
-            let unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, known: known)
+            var others = s.sound.muted.isEmpty ? 0 : verdict?.otherSeconds ?? 0
+            if let verdict, verdict.onlyOthers { others = verdict.otherSeconds }
+            var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, known: known)
+            // Nothing of the owner is left: then all of it is shown, but not typed.
+            let nobody = verdict?.onlyOthers == true || (others >= 1 && (words.isEmpty || unsure))
+            if nobody, !s.sound.muted.isEmpty { s.sound.muted = []; if let all = try? t.pass(to: n, final: true) { words = all; unsure = false } }
             let polished = pol.run(words)
             let plain = Polish.text(polished), list = pol.list(polished), text = list ?? plain, heard = pol.takenBack(words)
             let ready = nowMs()
             Log.write(String(format: "dictation: %.1f s, %d words%@, key up → text %.0f ms (last syllable %.0f, waiting %.0f, last pass %.0f%@), %d previews",
                              seconds, words.count, unsure ? " (too unsure to type)" : "", ready - released, closed - released, start - closed, ready - start, reused ? ", read while still listening" : "", t.passes))
+            if others > 0 { Log.write(String(format: "voice: %.1f s of somebody else left out (last look %.0f ms)%@", others, s.follower?.took ?? 0, nobody ? ", nothing else was said" : "")) }
+            if nobody {
+                var r = Result(text: text, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: false, sound: [], missing: missing, recording: keep ? s.sound : nil, raw: words, contextID: ctxID)
+                r.others = others; r.whole = s.sound
+                deliver(text.isEmpty ? .nothingHeard() : .stranger(r), wordless: text.isEmpty ? "No words heard" : nil); return
+            }
             if text.isEmpty {
                 if let missing { deliver(.problem(missing), wordless: "The microphone was disconnected"); return }
                 let cleared = heard.map { Result(text: $0, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: reused, sound: [], heard: nil, missing: nil, recording: keep ? s.sound : nil, raw: words, contextID: ctxID) }
@@ -394,7 +424,25 @@ public final class Dictation: @unchecked Sendable {
             }
             var r = Result(text: text, seconds: seconds, words: words.count, releasedAt: released, readyAt: ready, reused: reused, sound: [], heard: heard, missing: missing, recording: keep ? s.sound : nil, raw: words, contextID: ctxID)
             if list != nil { r.oneLine = plain }
+            if others > 0 { r.others = others; r.whole = s.sound }
+            if !unsure, !s.test { s.follower?.learn(from: s.id) }
             deliver(unsure ? .unsure(r) : .finished(r))
+        }
+    }
+    /// Reads a recording again, with everybody in it. `done` comes on the speech thread; nil when that is not possible now.
+    public func readWhole(_ sound: [Float], done: @escaping @Sendable (String?) -> Void) {
+        queue.async { [self] in
+            let set = settings, pol = polish
+            engine.thread.run { [self] in
+                if engine.recognizer == nil, SpeechEngine.isDownloaded(set.model) { engine.load(set) }
+                guard let r = engine.recognizer else { done(nil); return }
+                let b = SoundBuffer(); b.append(sound)
+                let t = LiveTranscript(recognizer: r, sound: b, language: set.language, cleanMode: set.removeFillers, hints: engine.hints(set))
+                guard let words = try? t.pass(to: b.count, final: true) else { done(nil); return }
+                engine.markUsed()
+                let p = pol.run(words)
+                done(pol.list(p) ?? Polish.text(p))
+            }
         }
     }
     private func end(_ s: Session) {

@@ -96,6 +96,11 @@ enum LearnCheck {
             ("We ate shao long bao there.", "We ate xiaolongbao there.", "We ate xiaolongbao there.", ""),
             ("Meet me at the kitchen tonight.", "Meet me at the Kinaro tonight.", "Meet me at the Kinaro tonight.", ""),
             ("Meet me there tonight.", "Meet me at Tossani tonight.", nil, "Tossani"),                  // a new name, never heard
+            ("The Octuagirl made a coin.", "The hawk tuah made a coin.", "The hawk tuah made a coin.", ""),     // no word at all, half of it right
+            ("Keep the streamula please.", "Keep the stremio please.", "Keep the stremio please.", ""),          // new, in small letters
+            ("Then the coin has rocked and gone.", "Then the coin has rugged and gone.", "Then the coin has rugged and gone.", ""),
+            ("Ask Rishard about it.", "Ask Peter about it.", nil, ""),                                          // another person
+            ("Write the next line here.", "Write the next lnie here.", nil, ""),
             // Not a mistake in hearing.
             ("The dog ran fast.", "The refrigerator ran fast.", nil, ""), ("Meet on Monday please.", "Meet on Tuesday please.", nil, ""),
             ("We need fifteen of them.", "We need fifty of them.", nil, ""), ("Open the dashboard now.", "Open the dashbo now.", nil, ""),
@@ -113,6 +118,19 @@ enum LearnCheck {
         }
         expect(teachEdit("I sent it to Pemans yesterday.", "I sent it to Pamance yesterday.").0 == "Pamance < Pemans", "learned the first time")
         expect(teachEdit("Meet me there tonight.", "Meet me at Tossani tonight.").0 == "Tossani", "a new name goes into the dictionary, and replaces nothing", teachEdit("Meet me there tonight.", "Meet me at Tossani tonight.").0)
+        expect(teachEdit("The Octuagirl made a coin.", "The hawk tuah made a coin.").0 == "hawk tuah < Octuagirl", "a word that does not exist is replaced", teachEdit("The Octuagirl made a coin.", "The hawk tuah made a coin.").0)
+        expect(teachEdit("Keep the streamula please.", "Keep the stremio please.").0 == "stremio < streamula", "a new word in small letters", teachEdit("Keep the streamula please.", "Keep the stremio please.").0)
+        // "pamance" typed in small letters, and it is in the dictionary already.
+        var s = Settings(); s.dictionary = [.init(term: "Pamance", aliases: [])]
+        let small = Learning.edit("The solution is par man's.", "The solution is pamance.", terms: ["Pamance"])
+        let rule = Learning.lesson(note("The solution is par man's."), meant: small.meant ?? "", others: [], settings: s, edit: small).entries
+        expect(rule == [.init(term: "Pamance", aliases: ["par man's"])], "a name from the dictionary, typed in small letters", "\(small) \(rule)")
+        // Everyday words: one fix is only noted, the second one counts, also next to another word.
+        let first = note("You can keep armor.", meant: "You can keep murmur."), cash = "Remove any remaining cash first. Remove all other cash now."
+        expect(teachEdit("You can keep armor.", "You can keep murmur.").0 == "", "everyday words, once: only noted")
+        expect(teachEdit("Please open armor.", "Please open murmur.", [first]).0 == "open murmur < open armor", "the second time, next to another word", teachEdit("Please open armor.", "Please open murmur.", [first]).0)
+        expect(teachEdit("Please open armor.", "Please open murmur.", [first, note("They open armor crates.")]).0 == "", "unless it was once said for real")
+        expect(teachEdit(cash, cash.replacingOccurrences(of: "cash", with: "cache")).0 == "remaining cache < remaining cash", "twice in one text", teachEdit(cash, cash.replacingOccurrences(of: "cash", with: "cache")).0)
         let other = note("Marianna is on holiday.")
         expect(teachEdit("Ask Marianna about it.", "Ask Marianka about it.", [other]).0 == "Marianka", "another person was meant: the name is learned, Marianna stays Marianna", teachEdit("Ask Marianna about it.", "Ask Marianka about it.", [other]).0)
         let (got, l) = teachEdit("Call Bob, scratch that, call Pemans at noon.", "Call Pamance at noon.", text: "Call Pemans at noon.")
@@ -137,11 +155,19 @@ enum LearnCheck {
         expect(play("x Ask Pemans y", "Ask Pemans", 2, [(100, "a longer start x Ask Pemans y", false), (900, "a longer start x Ask Pamance y", false), (5000, "a longer start x Ask Pamance y", false)]) == ["Ask Pamance"], "something typed before it: it is still found")
         expect(play("Pemans", "Pemans", 0, [(100, "Pe", false), (200, "", false), (300, "P", false), (700, "Pamance", false), (4500, "Pamance", false)]).last == "Pamance", "a single word, taken out letter by letter and typed again", "\(play("Pemans", "Pemans", 0, [(100, "Pe", false), (200, "", false), (300, "P", false), (700, "Pamance", false), (4500, "Pamance", false)]))")
         expect(play("Ask\u{A0}Pemans", "Ask Pemans", 0, [(100, "Ask\u{A0}Pamance", false)]) == [] , "too fresh at the end: not used")
+        // Fixed, then the next sentence is dictated right away: the fix is not lost.
+        var q = EditTrail(); _ = q.add(a, "It has rocked.", near: 0, in: "It has rocked. ", at: 0)
+        _ = q.read("It has rugged. ", at: 1000, sent: false); _ = q.read("It has rugged. ", at: 1700, sent: false)
+        let added = q.add(b, "Next one.", near: 15, in: "It has rugged. Next one. ", at: 9000)
+        let kept = q.read("It has rugged. Next one. ", at: 9500, sent: false) + q.end()
+        expect(added && kept.map(\.text) == ["It has rugged."], "fixed, and the next sentence dictated right after it", "\(kept.map(\.text))")
         var t = EditTrail()
         _ = t.add(a, "Ask Pemans now. ", near: 0, in: "Ask Pemans now. ", at: 0)
         _ = t.add(b, "Then call Bob. ", near: 16, in: "Ask Pemans now. Then call Bob. ", at: 3000)
         let late = t.read("Ask Pamance now. Then call Bob. ", at: 6000, sent: false) + t.read("Ask Pamance now. Then call Bob. ", at: 9600, sent: false)
         expect(late.count == 1 && late[0].id == a && late[0].text == "Ask Pamance now.", "two dictations in one box: the first one is mended later", "\(late)")
+        expect(play("- one\n\n- Pemans\n", "- one\n- Pemans", 0, [(500, "- one\n\n- Pamance\n", false), (4500, "- one\n\n- Pamance\n", false)]) == ["- one\n\n- Pamance"], "a list that the box lays out in its own way is found")
+        expect(play("- one\n\n- Pemans\n", "- one\n- Pemans", 0, [(4500, "- one\n\n- Pemans\n", false)]) == [], "and that alone is no edit")
         let big = String(repeating: "word ", count: 40_000); var u = EditTrail(); _ = u.add(a, "Ask Pemans", near: 0, in: "Ask Pemans " + big, at: 0)
         let s = nowMs(); _ = u.read("Ask Pamance " + big, at: 500, sent: false); expect(nowMs() - s < 60, "a very long box is compared quickly", "\(nowMs() - s) ms")
     }

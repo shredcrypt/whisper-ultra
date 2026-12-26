@@ -15,14 +15,18 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## Speech models
+## Models
 
-Not part of this repository. The app downloads the one you choose from Hugging Face on first start.
+Not part of this repository. The app downloads the speech model you choose, and the two small voice models, from Hugging Face.
 
 | Model | Made by | Core ML version | Licence |
 |---|---|---|---|
 | Cohere Transcribe 2.0 Nano (default) | Cohere Labs | FluidInference/cohere-transcribe-2.0-nano-coreml | Apache-2.0 |
 | Parakeet Unified EN 0.6B | NVIDIA | FluidInference/parakeet-unified-en-0.6b-coreml | CC-BY-4.0 |
 | Parakeet TDT 0.6B v3 | NVIDIA | FluidInference/parakeet-tdt-0.6b-v3-coreml | CC-BY-4.0 |
+| pyannote segmentation 3.0 (who speaks when) | pyannote, Copyright (c) 2023 CNRS | FluidInference/speaker-diarization-coreml | MIT |
+| WeSpeaker v2 (what a voice sounds like) | WeSpeaker, pyannote | FluidInference/speaker-diarization-coreml | CC-BY-4.0 |
+
+The Core ML versions are conversions of the originals by Fluid Inference. The app uses them unchanged.
 
 Whisper Ultra is an independent project. It is not made by or connected with OpenAI (and doesn't use their Whisper model), Cohere, NVIDIA, FluidInference, Wispr Flow, Handy or T3 Code.

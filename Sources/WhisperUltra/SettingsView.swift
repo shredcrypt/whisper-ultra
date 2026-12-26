@@ -51,6 +51,7 @@ struct SettingsView: View {
                         Button(SpeechEngine.isDownloaded(rec) ? "Use \(rec.label)" : "Download \(rec.label)") { app.settings.model = rec }
                     }
                 }
+                OwnVoiceRow(app: app)
                 Row("Live preview", app.settings.streaming ? "Shows your words while you speak. A dotted line marks a word it is unsure about." : "Turn on Streaming transcription in Advanced to use live preview.") {
                     Toggle("Live preview", isOn: $app.settings.livePreview)
                         .disabled(!app.settings.streaming)
