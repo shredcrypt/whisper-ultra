@@ -12,6 +12,11 @@ run voice-2 .build/release/WhisperUltraCheck voice 2
 run paste .build/release/WhisperUltra --check-paste
 run history .build/release/WhisperUltra --check-history
 bad=0
+# The app compares version numbers, so changed code needs a higher one than the code on GitHub.
+if git rev-parse -q --verify origin/main >/dev/null && ! git diff --quiet origin/main -- Sources Vendor Package.swift; then
+  old=$(git show origin/main:Info.plist | plutil -extract CFBundleShortVersionString raw -); new=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+  if [[ $old == $new || $(printf '%s\n' $old $new | sort -V | tail -1) != $new ]]; then echo "WRONG   raise CFBundleShortVersionString in Info.plist: GitHub has $old, here is $new"; bad=1; fi
+fi
 done_with() { for i in {1..$#pids}; do wait $pids[i] || bad=1; cat $out/$names[i]; done; pids=(); names=() }
 done_with
 run names .build/release/WhisperUltraCheck hints

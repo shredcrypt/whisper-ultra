@@ -6,10 +6,18 @@ import SwiftUI
 @MainActor enum AppChecks {
     static func run(_ args: [String]) {
         NSApplication.shared.setActivationPolicy(.prohibited); OverlayWindow.onScreen = false
-        if args.contains("--check-paste") { paste() } else if args.contains("--check-history") { history() } else { pictures(URL(fileURLWithPath: args.last!)) }
+        if args.contains("--check-version") { version() } else if args.contains("--check-paste") { paste() } else if args.contains("--check-history") { history() } else { pictures(URL(fileURLWithPath: args.last!)) }
     }
     private static func wait(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
 
+    /// The real answer for this copy: asks GitHub, then looks for a newer copy in its place for as many seconds as WAIT says.
+    private static func version() {
+        let c = AppState.shared.version; c.look()
+        for _ in 0..<80 where c.state == .checking { wait(0.2) }
+        print(c.state); fflush(stdout)
+        if let s = ProcessInfo.processInfo.environment["WAIT"].flatMap(Double.init) { wait(s); c.look(); print(c.state) }
+        exit(0)
+    }
     private static func paste() {
         let board = NSPasteboard(name: .init("whisper-ultra.check.\(getpid())")), p = Paster(board: board)
         var bad = 0
@@ -61,6 +69,19 @@ import SwiftUI
         expect(!key(.keyDown, 53) && log.isEmpty, "Escape is left alone when nothing is recording")
         h.isActive = { true }; expect(key(.keyDown, 53) && key(.keyUp, 53) && log == ["esc"], "Escape cancels while recording"); h.isActive = { false }
         log = []; _ = key(.flagsChanged, 61, 0x80140); expect(!key(.keyDown, 14, 0x80140) && log == ["down", "other"], "⌥E is a shortcut, not speech")
+        // Reopening: waits for the old copy to close, then opens the new one. Tried with a tiny stand-in app that shows nothing.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("whisper-ultra-reopen-\(getpid())"), fake = dir.appendingPathComponent("It's a Test.app"), out = dir.appendingPathComponent("opened")
+        let bin = fake.appendingPathComponent("Contents/MacOS/run")
+        try? FileManager.default.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/../../../opened\"\n".utf8).write(to: bin)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        try? PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "run", "CFBundleIdentifier": "whisper-ultra.reopen-test", "CFBundlePackageType": "APPL", "LSUIElement": true], format: .xml, options: 0).write(to: fake.appendingPathComponent("Contents/Info.plist"))
+        let oldCopy = Process(); oldCopy.executableURL = URL(fileURLWithPath: "/bin/sleep"); oldCopy.arguments = ["1.5"]; try? oldCopy.run()
+        try? VersionCheck.reopener(pid: oldCopy.processIdentifier, app: fake.path).run()
+        wait(1); expect(!FileManager.default.fileExists(atPath: out.path), "reopening waits until the old copy has closed")
+        for _ in 0..<40 where !FileManager.default.fileExists(atPath: out.path) { wait(0.25) }
+        wait(0.2); expect((try? String(contentsOf: out, encoding: .utf8)) == "--show\n", "then opens the new one with its window")
+        try? FileManager.default.removeItem(at: dir)
         print(bad == 0 ? "app: all right" : "app: \(bad) wrong"); exit(bad == 0 ? 0 : 1)
     }
 
@@ -289,6 +310,10 @@ import SwiftUI
         app.history = items; app.voiceUsage.count = 214; app.voiceUsage.corrected = 9; app.voiceUsage.bytes = 61_000_000
         for dark in [true, false] { shot("history-\(dark ? "dark" : "light")", HistoryView(app: app), CGSize(width: 620, height: 620), dark: dark, back: Color(white: dark ? 0.12 : 0.97)) }
         shot("settings", SettingsView(app: app), CGSize(width: 620, height: 1380), dark: true, back: Color(white: 0.12))
+        for (i, s) in [Version.State.latest("1.1"), .reopen, .outdated(have: "1.1", new: "1.2"), .unknown(have: "1.1", why: "no internet"), .checking].enumerated() {
+            app.version.state = s
+            for dark in [true, false] { shot("version-\(i)-\(dark ? "dark" : "light")", MainView(app: app), CGSize(width: 620, height: 480), dark: dark, back: Color(white: dark ? 0.12 : 0.95)) }
+        }
         UserDefaults.standard.set(true, forKey: "advanced")
         shot("settings-advanced", SettingsView(app: app), CGSize(width: 620, height: 2810), dark: true, back: Color(white: 0.12))
         UserDefaults.standard.set(false, forKey: "advanced")

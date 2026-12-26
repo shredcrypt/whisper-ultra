@@ -9,14 +9,14 @@ import SwiftUI
     private let app = AppState.shared
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        Log.write("start: Whisper Ultra \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
+        Log.write("start: Whisper Ultra \(VersionCheck.running?.number ?? "?") (\(VersionCheck.running?.build ?? "?"))")
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
         app.onChange = { [weak self] in self?.drawIcon() }
         app.start(); drawIcon()
         watchPermissions()
         // Only opens by itself when something has to be done first.
-        if !CommandLine.arguments.contains("--quiet"), !app.isReady || app.handyRunning || app.formerRunning { openWindow() }
+        if !CommandLine.arguments.contains("--quiet"), !app.isReady || app.handyRunning || app.formerRunning || CommandLine.arguments.contains("--show") { openWindow() }
         watchForHandy()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppState.shared.refreshPermissions(); AppState.shared.engine.thread.run {} }
@@ -96,6 +96,7 @@ import SwiftUI
             }
         }
     }
+    func windowDidBecomeKey(_ n: Notification) { app.version.look() }
     func windowWillClose(_ n: Notification) {
         app.stopTest(); app.stopPlaying(); app.commitDrafts()
         window?.contentView = nil; window = nil         // gives its memory back
@@ -116,7 +117,7 @@ if args.contains("--warm-up") {
     print(String(format: "model \(e.state) after %.1f s, memory %.0f MB", (nowMs() - t) / 1000, Memory.footprintMB()))
     exit(e.state == .ready ? 0 : 1)
 }
-if args.contains("--check-paste") || args.contains("--check-history") || args.contains("--check-pictures") {
+if args.contains("--check-version") || args.contains("--check-paste") || args.contains("--check-history") || args.contains("--check-pictures") {
     MainActor.assumeIsolated { AppChecks.run(args) }
 } else {
     MainActor.assumeIsolated {

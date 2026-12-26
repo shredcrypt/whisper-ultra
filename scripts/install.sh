@@ -11,6 +11,8 @@ app="build/Whisper Ultra.app"; target="/Applications/Whisper Ultra.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/WhisperUltra "$app/Contents/MacOS/WhisperUltra"
 cp Info.plist "$app/Contents/Info.plist"
+# Different for every install, so an open copy notices that a newer one is there.
+plutil -replace CFBundleVersion -string "$(date -u +%Y%m%d.%H%M%S)" "$app/Contents/Info.plist"
 if [[ ! -f build/AppIcon.icns ]]; then swift scripts/icon.swift build/AppIcon.iconset; iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns; fi
 cp build/AppIcon.icns LICENSE THIRD-PARTY.md "$app/Contents/Resources/"
 cp Vendor/FluidAudio/LICENSE "$app/Contents/Resources/FluidAudio-LICENSE.txt"

@@ -394,9 +394,12 @@ struct SetupSection: View {
 struct MainView: View {
     let app: AppState
     var body: some View {
-        TabView {
-            Tab("Settings", systemImage: "slider.horizontal.3") { SettingsView(app: app) }
-            Tab("History", systemImage: "clock") { HistoryView(app: app) }
+        VStack(spacing: 6) {
+            VersionLine(check: app.version)
+            TabView {
+                Tab("Settings", systemImage: "slider.horizontal.3") { SettingsView(app: app) }
+                Tab("History", systemImage: "clock") { HistoryView(app: app) }
+            }
         }.frame(minWidth: 560, idealWidth: 620, minHeight: 480, idealHeight: 720)
     }
 }

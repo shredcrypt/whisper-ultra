@@ -43,13 +43,13 @@ The script builds the app, puts it in Applications and downloads the speech mode
 
 It sits in the menu bar and opens at login (you can switch that off in Settings).
 
-**To update:** `git pull`, run `scripts/install.sh` again, then quit and reopen the app. Without an Apple signing certificate you allow both things again after an update (macOS then sees every build as a new app). Use the "Open Settings" button in the app for that: it clears the old entry first, which otherwise looks switched on but does nothing. If you have Xcode, a free certificate from Xcode → Settings → Accounts saves you this step.
+**To update:** `git pull`, run `scripts/install.sh` again, then quit and reopen the app. The line at the top of its window turns green when you have the latest version. Without an Apple signing certificate you allow both things again after an update (macOS then sees every build as a new app). Use the "Open Settings" button in the app for that: it clears the old entry first, which otherwise looks switched on but does nothing. If you have Xcode, a free certificate from Xcode → Settings → Accounts saves you this step.
 
 **To remove it:** quit it and delete the app, `~/Library/Application Support/Whisper Ultra` (your words and recordings) and, in `~/Library/Application Support/FluidAudio/Models`, the folders `cohere-transcribe-2.0-nano`, `whisper-ultra-voice` and `whisper-ultra-isolate` (the models). If you tried the Parakeet models too, their folders are in the same place. The log is in `~/Library/Logs/Whisper Ultra`.
 
 ## Your data
 
-- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only things the app downloads are the speech model and the two small voice models.
+- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only things the app downloads are the speech model and the two small voice models. When you open its window it also reads the newest version number from this page, so it can tell you in green or red whether yours is the latest. Nothing about you is sent along.
 - **Recordings are on by default** (so you can play a dictation back, and so your corrections have the real sound next to them). They take about 1 MB a minute and stop at 5 GB. Change the limit, turn them off or delete them all in Settings. The oldest go first; ones you corrected stay.
 - What it knows about your voice is in two files in that folder: `voice-profile.json` (a list of numbers) and `voice-keys.json` (up to six 3-second samples of you, the clearest ones so far, which it needs to find you in loud music). They never leave your Mac. "Learn my voice again" in Settings clears both. While "Only my voice" is off, nothing is learned from voices or edits (so a friend trying the app doesn't leave their voice or their names behind).
 - To learn from an edit it looks only at the text box it typed into, for about four minutes, and keeps nothing but the sentence you dictated. It never notes which letters you type. From the keyboard it only picks out Return, Escape and your dictation key.

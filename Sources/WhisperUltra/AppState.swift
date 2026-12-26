@@ -40,6 +40,7 @@ typealias Settings = WhisperUltraKit.Settings
     var filterMissing = false       // the part for loud places could not be downloaded
     var puttingBack: Set<UUID> = []
 
+    @ObservationIgnored let version = VersionCheck()
     @ObservationIgnored let own = OwnVoice()
     @ObservationIgnored private var saidLeftOut = false                 // how to get it back is said once
     @ObservationIgnored var sayOwnVoice = false                         // switched on in the menu: say so

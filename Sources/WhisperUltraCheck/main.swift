@@ -426,6 +426,17 @@ case "rules":
         bad += 1; print("WRONG  coherePauseRanges not stable/bounded: r16=\(r16) r32=\(r32) r54=\(r54)")
     }
 
+    // The green or red line at the top of the window.
+    let mine = Version.Info(number: "1.9", build: "a")
+    let versions: [(Version.State, Version.State, String)] = [
+        (Version.state(running: mine, installed: mine, online: .success(mine)), .latest("1.9"), "same as GitHub"),
+        (Version.state(running: mine, installed: mine, online: .success(.init(number: "1.10", build: "x"))), .outdated(have: "1.9", new: "1.10"), "1.10 is newer than 1.9"),
+        (Version.state(running: mine, installed: nil, online: .success(.init(number: "1.8", build: "x"))), .latest("1.9"), "newer than GitHub"),
+        (Version.state(running: mine, installed: .init(number: "1.9", build: "b"), online: .success(mine)), .reopen, "a newer build is installed"),
+        (Version.state(running: mine, installed: mine, online: .failure(.init("no internet"))), .unknown(have: "1.9", why: "no internet"), "never green without an answer"),
+    ]
+    for (got, want, what) in versions where got != want { print("WRONG   version, \(what): \(got)"); bad += 1 }
+    if Version.Info(plist: Data("<html>404</html>".utf8)) != nil { print("WRONG   version: a web page is not a version"); bad += 1 }
     print(bad == 0 ? "rules: all right" : "rules: \(bad) wrong"); exit(bad == 0 ? 0 : 1)
 
 case "lists":           // lists <file>: which lines of a text would be written as lists
