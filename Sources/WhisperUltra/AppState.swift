@@ -4,6 +4,7 @@ import CoreAudio
 import WhisperUltraKit
 import ServiceManagement
 import SwiftUI
+import Synchronization
 
 /// SwiftUI has a `Settings` too; ours wins in this app.
 typealias Settings = WhisperUltraKit.Settings
@@ -15,6 +16,7 @@ typealias Settings = WhisperUltraKit.Settings
     var settings = Settings.load() { didSet { if settings != oldValue { changed(oldValue) } } }
     var history = History.load()
     var modelState = SpeechEngine.State.missing
+    var modelHeavy = false          // the disk is too full for the prepared model
     var microphones: [MicDevice] = []
     var micAllowed = AVCaptureDevice.authorizationStatus(for: .audio)
     var keyAllowed = AXIsProcessTrusted()
@@ -58,16 +60,26 @@ typealias Settings = WhisperUltraKit.Settings
     @ObservationIgnored private var unload: DispatchWorkItem?
     @ObservationIgnored private var waiting: [String] = []    // messages that wait until the person has stopped speaking
     @ObservationIgnored private var tidying: Task<Void, Never>?
+    @ObservationIgnored private var cleaning: [UUID: Dictation.Result] = [:]     // on their way through the clean-up
+    @ObservationIgnored private(set) var asideAt = -Double.infinity              // what was said before this moment is kept, but not typed
+    @ObservationIgnored private var quitting = false
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var micPrepared = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var activeContexts: [UUID: ScreenContext] = [:]
+    /// The place that each text is for: where the cursor was when the key came up.
+    @ObservationIgnored private var targets: [UUID: Place] = [:]
+    /// Where the cursor is now. `closely`: also which box of which window, which means asking the other app.
+    @ObservationIgnored var front: (_ closely: Bool) -> Place? = { Place.now(closely: $0) }
     @ObservationIgnored let edits = EditWatcher()
     @ObservationIgnored var player: AVAudioPlayer?
     @ObservationIgnored var playerEnd: DispatchWorkItem?
     @ObservationIgnored var drafts: [UUID: String] = [:]    // typed, but not learned from yet
     @ObservationIgnored var draftSave: DispatchWorkItem?
     @ObservationIgnored private var toldVoiceProblem: String?
+    @ObservationIgnored private var toldHistoryProblem = false
+    /// The sound of what is not in the history yet. After a crash or a shutdown it is read at the next start.
+    nonisolated static let sounds = KeptSounds(Settings.folder.appendingPathComponent("Kept sound", isDirectory: true))
     @ObservationIgnored var onChange: (() -> Void)?
 
     init() { AppLanguage.showsChinese = settings.appLanguage.isChinese() }
@@ -91,8 +103,9 @@ typealias Settings = WhisperUltraKit.Settings
         }
         dictation = Dictation(engine: engine, mic: mic, settings: settings, voice: own)
         dictation.onEvent = { e, a in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.handle(e, a) } } }
+        dictation.keepSound = Self.sounds
         mic.onStopped = { [dictation] name in dictation?.microphoneLost(name) }
-        engine.onState = { s in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.modelState = s; AppState.shared.onChange?() } } }
+        engine.onState = { s in DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.modelState = s; AppState.shared.onChange?(); if s == .ready { AppState.shared.readKept() } } } }
         let d = dictation!
         hotkey.key = settings.shortcutKey
         hotkey.isActive = { d.isActive.load(ordering: .relaxed) }
@@ -108,7 +121,7 @@ typealias Settings = WhisperUltraKit.Settings
         refreshPermissions()
         engine.prepare(settings)
         applyLoginItem()
-        planUnload()
+        planUnload(); watchModel()
         Microphone.repairVolume(); mic.setFullVolume(settings.fullVolume)
         started = true
         voices.trim(to: settings.recordingsBytes); countVoices()
@@ -156,6 +169,7 @@ typealias Settings = WhisperUltraKit.Settings
         let f = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.former).isEmpty
         let changed = m != micAllowed || k != keyAllowed || h != handyRunning || f != formerRunning
         micAllowed = m; keyAllowed = k; handyRunning = h; formerRunning = f
+        if hotkey.isRunning, !keyAllowed || !hotkey.isAlive { hotkey.stop() }
         if keyAllowed, !hotkey.isRunning { _ = hotkey.start() }
         if micAllowed == .authorized, !micPrepared {
             micPrepared = true
@@ -229,6 +243,7 @@ typealias Settings = WhisperUltraKit.Settings
         case .words(let w): o.model.show(w); if about.test { testText = Polish.text(w) }
         case .locked: o.model.locked = true
         case .finishing:
+            if let id = about.sessionID { targets[id] = front(true) }
             o.show(.finishing); o.model.note = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { [weak self] in
                 guard let self, modelState == .loading, overlay.model.phase == .finishing else { return }
@@ -255,7 +270,8 @@ typealias Settings = WhisperUltraKit.Settings
         case .problem(let p):
             if let sid = about.sessionID { activeContexts.removeValue(forKey: sid) }
             if !about.recording { activeContexts.removeAll() }
-            over(about); if about.test { testText = nil }; tell(L(p)); Log.write("shown: \(p)")
+            over(about); if about.test { testText = nil }
+            tell(L(p) + (!about.test && Self.sounds.justKept ? sentenceGap + L("Your recording is kept. The text will be in the Whisper Ultra menu once it could be read.") : "")); Log.write("shown: \(p)")
         case .unsure(let r):
             if let id = r.contextID { activeContexts.removeValue(forKey: id) }
             over(about)
@@ -277,13 +293,54 @@ typealias Settings = WhisperUltraKit.Settings
             if let r { _ = add(r, r.text, note: Self.drownedNote) }
             tell(Self.tooLoud + (r == nil ? "" : sentenceGap + L("What I did catch is in the Whisper Ultra menu.")))
         case .finished(let r):
+            let to = about.sessionID.flatMap { targets[$0] }
             over(about)
-            if about.test { testText = r.text; hideOverlay() } else { deliver(r) }
+            if about.test { testText = r.text; hideOverlay() } else { deliver(r, to: to) }
         }
     }
     /// One dictation is over. A newer one may already be running; then the screen belongs to that one.
     private func over(_ about: Dictation.About) {
-        if !about.recording { isDictating = false; isTesting = false; micTestLevel = nil; planUnload(); edits.rest(false) }
+        if let id = about.sessionID { targets[id] = nil }
+        if !about.recording { isDictating = false; isTesting = false; micTestLevel = nil; planUnload(); edits.rest(false); readKept() }
+        onChange?()
+        // After the text is on its way, if there is one.
+        if !about.recording { DispatchQueue.main.async { [self] in if !isDictating { paster.forget() } } }
+    }
+    /// Recordings that three tries could not turn into text.
+    func givenUp() -> [KeptSounds.One] { Self.sounds.all().filter(\.isGivenUp) }
+    func tryKeptAgain() { givenUp().forEach(Self.sounds.tryAgain); readKept() }
+    /// What a crash, a shutdown or a model that did not start left behind becomes text now, for the history. A new dictation goes first.
+    func readKept() {
+        guard modelState == .ready, !settings.rawAudio, !quitting, let d = dictation else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard !d.isActive.load(ordering: .relaxed), !Self.sounds.all().isEmpty else { return }
+            d.readKept(Self.sounds, aborted: { d.isActive.load(ordering: .relaxed) }, each: { r, date, unsure in
+                let saved = DispatchSemaphore(value: 0), ok = Atomic<Bool>(false)
+                DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.found(r, date, unsure: unsure) { ok.store($0, ordering: .releasing); saved.signal() } } }
+                return saved.wait(timeout: .now() + 5) == .success && ok.load(ordering: .acquiring)
+            }, done: {})
+        }
+    }
+    /// `safe` is called once it is on the disk, or with false when it could not be written.
+    func found(_ r: Dictation.Result, _ date: Date, unsure: Bool, safe: @escaping @Sendable (Bool) -> Void) {
+        let end = date.addingTimeInterval(r.seconds), note = unsure ? later("Not typed: too unsure") : later("Not typed")
+        // It may be there without its text, or without the last words, or the app was ended right after it was written down.
+        // Only from before a version that writes down when each one began, one that looks alike counts as the same.
+        func isSame(_ h: HistoryItem) -> Bool {
+            if let said = h.said { return abs(said.timeIntervalSince(date)) < 0.002 }
+            return abs(h.date.timeIntervalSince(end)) < 30 && abs(h.seconds - r.seconds) < 1.5
+        }
+        if let i = history.firstIndex(where: isSame) {
+            if history[i].text.isEmpty || ["may be missing", "is missing"].contains(where: { history[i].note?.contains($0) == true }) { history[i].text = r.text; history[i].heard = r.heard; history[i].note = note } else { History.save(history, then: safe); return }
+        } else {
+            var item = HistoryItem(text: r.text, seconds: r.seconds, ms: 0, note: note, heard: r.heard)
+            item.date = end; item.said = date; item.guest = true                      // nobody looked whose voice it is: nothing is learned from it
+            history.insert(item, at: history.firstIndex { $0.date <= end } ?? history.count)
+        }
+        if history.count > settings.historyLimit { history.removeLast(history.count - settings.historyLimit) }
+        History.save(history, then: safe)
+        Log.write("kept: a text from earlier is in the history")
+        tell(L("Something you said earlier could only be read now. It's in the Whisper Ultra menu."))
         onChange?()
     }
     static let strangerNote = later("Not typed: another voice"), drownedNote = later("Not typed: too loud to hear you")
@@ -306,6 +363,17 @@ typealias Settings = WhisperUltraKit.Settings
         if isDictating { return }
         if !waiting.isEmpty { let l = Self.together(waiting); waiting = []; overlay.message(l) } else if case .message = overlay.model.phase {} else { overlay.close() }
     }
+    /// Every five minutes: is something keeping the model from running as it should?
+    private func watchModel() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (modelState == .ready ? 300 : 30)) { MainActor.assumeIsolated { [weak self] in
+            guard let self else { return }
+            let heavy = SpeechEngine.needsDisk
+            if heavy != modelHeavy { modelHeavy = heavy }
+            let d = dictation
+            engine.improve(settings, unless: { d?.isActive.load(ordering: .relaxed) == true })
+            watchModel()
+        } }
+    }
     private func planUnload() {
         unload?.cancel(); unload = nil
         guard settings.unloadAfterMinutes > 0 else { return }
@@ -318,15 +386,36 @@ typealias Settings = WhisperUltraKit.Settings
         unload = w
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(settings.unloadAfterMinutes) * 60, execute: w)
     }
-    private func deliver(_ r: Dictation.Result) {
+    var isWorking: Bool { dictation?.isActive.load(ordering: .relaxed) == true || !cleaning.isEmpty }
+    /// The screen was locked, the Mac goes to sleep, or the app is told to quit: a dictation ends here, and its text goes to the history without being typed.
+    func setAside(_ why: String, quitting: Bool = false) {
+        if isWorking { Log.write("dictation: ended (\(why)), its text goes to the history") }
+        asideAt = nowMs()
+        self.quitting = quitting
+        hotkey.letGo()
+        dictation?.finishNow(asideAt)
+        if quitting { dictation?.keepUnfinished() }
+        paster.giveUp()
+        // The clean-up may take longer than anybody wants to wait.
+        if quitting { let all = cleaning.values.sorted { $0.releasedAt < $1.releasedAt }; cleaning = [:]; for r in all { keep(r, r.text, note: r.missing) } }
+    }
+    /// The screen is unlocked, or the Mac is awake.
+    func back() { dictation?.back() }
+    private func keep(_ r: Dictation.Result, _ text: String, note: String?, notTyped: Bool = true) {
+        if let id = r.contextID { activeContexts.removeValue(forKey: id) }
+        add(r, text, note: [note, notTyped ? later("Not typed") : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "), heard: r.heard ?? (text != r.text ? r.text : nil))
+        hideOverlay()
+    }
+    private func deliver(_ r: Dictation.Result, to target: Place?) {
         if settings.rawAudio {
             if let id = r.contextID { activeContexts.removeValue(forKey: id) }
-            sendRecording(r)
+            sendRecording(r, to: target)
             return
         }
-        guard settings.cleanup || settings.translate else { paste(r, r.text, note: r.missing); return }
+        guard !quitting, settings.cleanup || settings.translate else { paste(r, r.text, note: r.missing, to: target); return }
         if !isDictating { overlay.show(.finishing) }
-        let s = settings, before = tidying
+        let s = settings, before = tidying, id = UUID()
+        cleaning[id] = r
         tidying = Task {
             let better = await Cleanup.run(r.text, s).map { Chinese.written($0, traditional: Chinese.wantsTraditional(s.language)) }
             await before?.value             // in the order they were said
@@ -334,48 +423,79 @@ typealias Settings = WhisperUltraKit.Settings
                 ? later("Translation did not work this time, so this is the text as it was heard.")
                 : later("The clean-up did not work this time, so this is the text as it was heard.")
             let note = [r.missing, better == nil ? fail : nil].compactMap { $0 }.joined(separator: " · ")
-            paste(r, better ?? r.text, note: note.isEmpty ? nil : note)
+            guard cleaning.removeValue(forKey: id) != nil else { return }        // kept already
+            paste(r, better ?? r.text, note: note.isEmpty ? nil : note, to: target)
         }
     }
-    private func paste(_ r: Dictation.Result, _ text: String, note: String? = nil) {
-        let ctx = r.contextID.flatMap { activeContexts.removeValue(forKey: $0) }
-        // Re-read the live cursor right before pasting so moving the cursor while talking still gets exact spacing & capitals.
-        let freshCursor = settings.contextAware || settings.autoLearn ? ScreenContext.captureCursor() : nil
-        // A search box has one line, and a command line would run every line of a list at once.
-        let text = text == r.text && ScreenContext.isOneLine(freshCursor?.focusedElement ?? ctx?.focusedElement) ? r.oneLine ?? text : text
-        let pasteText: String
-        if settings.contextAware, (freshCursor != nil || ctx != nil) {
-            let before = freshCursor?.textBeforeCursor ?? ctx?.textBeforeCursor ?? ""
-            let after = freshCursor?.textAfterCursor ?? ctx?.textAfterCursor ?? ""
-            let preserve = Set((settings.dictionary.map(\.term) + (ctx?.extraTerms ?? []))
-                .filter { $0.first?.isUppercase == true }
-                .map { $0.lowercased() })
-            pasteText = ContextPolish.formatForCursor(
-                text, before: before, after: after,
-                trailingSpace: settings.trailingSpace, preserveCase: preserve,
-                english: Polish.isEnglish(text.split(separator: " ").map(String.init), language: settings.translate ? "en" : settings.language)
-            )
-        } else {
-            pasteText = settings.trailingSpace && !LiveTranscript.isSpaceless(String(text.suffix(2))) ? text + " " : text
+    func paste(_ r: Dictation.Result, _ text: String, note: String? = nil, to target: Place? = nil) {
+        if r.releasedAt <= asideAt { keep(r, text, note: note); return }
+        // It took a while, and somebody went on to another app, window or tab: a text meant for one person must not end up with another.
+        if !isInFront(target) {
+            let copied = paster.leave(settings.written(text, in: Self.app(of: target)))
+            keep(r, text, note: [note, copied ? later("Not typed: copied to clipboard") : nil].compactMap { $0 }.joined(separator: " · "), notTyped: !copied)
+            tellElsewhere(copied)
+            return
         }
-        let watchElement = freshCursor?.focusedElement ?? ctx?.focusedElement
-        let watchLocation = freshCursor?.cursorLocation ?? ctx?.cursorLocation
-
+        let ctx = r.contextID.flatMap { activeContexts.removeValue(forKey: $0) }
         let left = (note.map { sentenceGap + Self.said($0) } ?? "") + (r.others >= 1 ? sentenceGap + L("Another voice was left out.") : "")
         let itemID = add(r, text, note: note, heard: r.heard ?? (settings.cleanup || settings.translate ? r.text : nil))
-        paster.paste(pasteText) { [self] how in
+        final class Spot { var text = "", typed = "", element: AXUIElement?, at: Int?, end: Int?, value: String? }
+        let spot = Spot(); spot.text = text
+        paster.paste(making: { [self] in
+            // The live cursor right before pasting, so moving the cursor while talking still gets exact spacing & capitals,
+            // and so does a text that had to wait for the one before it.
+            let fresh = settings.contextAware || settings.autoLearn ? ScreenContext.captureCursor() : nil
+            // A search box has one line, and a command line would run every line of a list at once.
+            // After a clean-up the lines are somebody else's. Lines that were asked for by voice stay.
+            let one = text == r.text ? r.oneLine : r.oneLine != nil || !r.text.contains("\n") ? Lists.oneLine(text) : nil
+            if let one, one != text, ScreenContext.isOneLine(fresh?.focusedElement ?? ctx?.focusedElement) {
+                spot.text = one
+            }
+            spot.text = settings.written(spot.text, in: Self.app(of: target))
+            if spot.text != text, let i = history.firstIndex(where: { $0.id == itemID }) { history[i].text = spot.text; save(about: itemID) }
+            spot.element = fresh?.focusedElement ?? ctx?.focusedElement; spot.at = fresh?.cursorLocation ?? ctx?.cursorLocation
+            spot.end = fresh?.end ?? spot.element.flatMap { ScreenContext.cursor(in: $0) }; spot.value = fresh?.value
+            if settings.contextAware, fresh != nil || ctx != nil {
+                let preserve = Set((settings.dictionary.map(\.term) + (ctx?.extraTerms ?? []))
+                    .filter { $0.first?.isUppercase == true }
+                    .map { $0.lowercased() })
+                spot.typed = ContextPolish.formatForCursor(
+                    spot.text, before: fresh?.textBeforeCursor ?? ctx?.textBeforeCursor ?? "", after: fresh?.textAfterCursor ?? ctx?.textAfterCursor ?? "",
+                    trailingSpace: settings.trailingSpace, preserveCase: preserve,
+                    english: Polish.isEnglish(spot.text.split(separator: " ").map(String.init), language: settings.translate ? "en" : settings.language)
+                )
+            } else {
+                spot.typed = settings.trailingSpace && !LiveTranscript.isSpaceless(String(spot.text.suffix(2))) ? spot.text + " " : spot.text
+            }
+            return spot.typed
+        }, still: { [self] in isInFront(target) }, landed: {
+            guard let el = spot.element, let was = spot.end, let at = ScreenContext.cursor(in: el) else { return nil }
+            return at != was
+        }, nowhere: {
+            // Neither the cursor nor the text in the box has changed. An app that does not say is believed to have it.
+            guard let el = spot.element, let was = spot.value else { return ScreenContext.isInNoBox() }
+            return ScreenContext.readFieldValue(of: el, wait: 0.1) == was && ScreenContext.isInNoBox()
+        }) { [self] how in
+            let text = spot.text
             switch how {
+            case .elsewhere:
+                let copied = paster.leave(text)
+                updateHistoryNote(itemID, extra: copied ? later("Not typed: copied to clipboard") : later("Not typed"))
+                tellElsewhere(copied)
             case .taken(let ms):
                 Log.write(String(format: "pasted: key up → in the other app %.0f ms (the app took %.0f)", nowMs() - r.releasedAt, ms))
                 if let note { tell(Self.said(note)) }
                 if r.others >= 1 { tell(L("Left out another voice.") + (saidLeftOut ? "" : sentenceGap + L("Was it you? Choose “That was me” in the Whisper Ultra menu."))); saidLeftOut = true }
-                if settings.autoLearn, settings.onlyMyVoice, !settings.translate, Learning.canLearn(from: text, language: settings.language), let el = watchElement, let loc = watchLocation {
-                    edits.pasted(itemID, pasteText, in: EditWatcher.box(el), at: loc)
+                if settings.autoLearn, settings.onlyMyVoice, !settings.translate, Learning.canLearn(from: text, language: settings.language), let el = spot.element, let loc = spot.at {
+                    edits.pasted(itemID, spot.typed, in: EditWatcher.box(el), at: loc)
                 }
             case .copied:
                 Log.write("pasted: nobody took the text, left it on the clipboard")
                 updateHistoryNote(itemID, extra: later("Not typed: copied to clipboard"))
                 tell(L("There was no text box to type in. Your words are copied: press ⌘V where you want them.") + left)
+            case .locked:
+                Log.write("pasted: not at all, the screen was locked")
+                updateHistoryNote(itemID, extra: later("Not typed"))
             case .lost:
                 Log.write("pasted: nobody took the text, and the clipboard was used for something else")
                 updateHistoryNote(itemID, extra: later("Not typed"))
@@ -385,17 +505,46 @@ typealias Settings = WhisperUltraKit.Settings
         hideOverlay()
     }
 
+    private static func app(of p: Place?) -> String? {
+        (p.flatMap { NSRunningApplication(processIdentifier: $0.pid) } ?? NSWorkspace.shared.frontmostApplication)?.bundleIdentifier
+    }
+    /// Mostly the text is there at once, and nobody is that quick: then only the app is looked at.
+    private func isInFront(_ target: Place?) -> Bool {
+        guard let target, let now = front(nowMs() - target.at > 400) else { return true }
+        return now.isSame(as: target)
+    }
+    private func tellElsewhere(_ copied: Bool) {
+        Log.write("pasted: not at all, the cursor is somewhere else now")
+        tell(copied ? L("You were somewhere else by then, so I didn't type it. Your words are copied: press ⌘V where you want them.")
+             : L("You were somewhere else by then, so I didn't type it. You can copy your words from the Whisper Ultra menu."))
+    }
+    /// The disk is full: whoever thinks that a text is safe in the history has to know.
+    private func save(about id: UUID, then: (@Sendable (Bool) -> Void)? = nil) {
+        History.save(history) { ok in
+            then?(ok)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                let me = AppState.shared
+                if ok { me.toldHistoryProblem = false; return }
+                guard !me.toldHistoryProblem, let h = me.history.first(where: { $0.id == id }), !h.text.isEmpty, h.note?.contains("Not typed") == true else { return }
+                me.toldHistoryProblem = true
+                me.tell(L("The Mac's disk is full, so the history could not be saved. Copy your words from the Whisper Ultra menu before you quit."))
+            } }
+        }
+    }
+
     @discardableResult
     func add(_ r: Dictation.Result, _ text: String, note: String? = nil, heard: String? = nil) -> UUID {
         let left = r.others > 0 && !text.isEmpty && note != Self.strangerNote && note != Self.drownedNote ? "Left out \(max(1, Int(r.others.rounded()))) s of another voice" : nil
         let notes = [note, left].compactMap { $0 }.joined(separator: " · ")
         var item = HistoryItem(text: text, seconds: r.seconds, ms: r.readyAt - r.releasedAt, note: notes.isEmpty ? nil : notes, heard: heard)
         if r.others > 0 { item.others = r.others }
+        item.said = r.said
         if !settings.onlyMyVoice { item.guest = true }
         if let sound = r.whole { leftOut = (item.id, sound) }
         history.insert(item, at: 0)
         if history.count > settings.historyLimit { history.removeLast(history.count - settings.historyLimit) }
-        History.save(history)
+        let said = r.soundIsKept ? r.said : nil
+        save(about: item.id) { ok in if let said { if ok { Self.sounds.delete(said) } else { Self.sounds.release(said) } } }
         keepVoice(r, item)
         onChange?()
         return item.id
@@ -404,7 +553,7 @@ typealias Settings = WhisperUltraKit.Settings
     private func updateHistoryNote(_ id: UUID, extra: String) {
         guard let idx = history.firstIndex(where: { $0.id == id }) else { return }
         history[idx].note = [history[idx].note, extra].compactMap { $0 }.joined(separator: " · ")
-        History.save(history)
+        save(about: id)
         onChange?()
     }
 
@@ -432,24 +581,30 @@ typealias Settings = WhisperUltraKit.Settings
         }
     }
 
-    private func sendRecording(_ r: Dictation.Result) {
+    private func sendRecording(_ r: Dictation.Result, to target: Place?) {
         hideOverlay()
         guard !r.sound.isEmpty else { tell(r.missing.map { L($0) } ?? L("I did not hear any words.")); return }
         voices.saveRaw(r.sound, limit: settings.recordingsBytes) { o in
-            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.pasteRecording(o, r.missing) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.pasteRecording(o, r.missing, r.releasedAt, to: target) } }
         }
     }
-    private func pasteRecording(_ saved: Result<URL, Error>, _ missing: String?) {
+    private func pasteRecording(_ saved: Result<URL, Error>, _ missing: String?, _ releasedAt: Double, to target: Place?) {
         countVoices()
         switch saved {
         case .failure(let error):
             Log.write("raw audio: could not save (\(error))")
             tell(L("The recording could not be saved. Check that the Mac has free space."))
+        case .success where releasedAt <= asideAt: Log.write("raw audio: not pasted, it is in the Recordings folder")
         case .success(let url):
-            paster.paste(file: url) { [self] how in
+            paster.paste(file: url, still: { [self] in isInFront(target) }) { [self] how in
                 switch how {
+                case .elsewhere:
+                    Log.write("raw audio: not pasted, the cursor is somewhere else now")
+                    if paster.leave(file: url) { tell(L("You were somewhere else by then, so the recording was not pasted. It is copied: press ⌘V where you want it.")) }
+                    else { tell(L("You were somewhere else by then, so the recording was not pasted. It is in the Recordings folder, which opens now.")); NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 case .taken: Log.write("raw audio: pasted"); if let missing { tell(L(missing)) }
                 case .copied: tell(L("This app did not take the recording. It is copied: press ⌘V where you want it."))
+                case .locked: Log.write("raw audio: not pasted, the screen was locked")
                 case .lost: tell(L("This app did not take the recording. It is in the Recordings folder, which opens now.")); NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }

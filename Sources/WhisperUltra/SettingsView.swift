@@ -40,7 +40,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            if !app.isReady || app.handyRunning || app.formerRunning || isFailed || isDownloading { SetupSection(app: app) }
+            if !app.isReady || app.handyRunning || app.formerRunning || isFailed || isDownloading || app.modelHeavy { SetupSection(app: app) }
             Section(L("Transcription")) {
                 Row(L("Transcribe with"), L("Your voice never leaves this Mac.")) { Text(L("This Mac")).foregroundStyle(.secondary) }
                 Row(L("Language you speak")) {
@@ -291,7 +291,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var advancedSections: some View {
         Section(L("Recognition")) {
-            Row(L("Smart self-corrections & stutters"), L("Fixes spoken corrections: “Meet at 3, wait no, 4” becomes “Meet at 4”. “Scratch that” takes back the last sentence. Also removes accidental repeated words.")) { Toggle(L("Smart self-corrections & stutters"), isOn: $app.settings.smartEdits) }
+            Row(L("Smart self-corrections & stutters"), L("Fixes spoken corrections: “Meet at 3, wait no, 4” becomes “Meet at 4”. “Scratch that” takes back the last sentence. Also removes repeated words and false starts.")) { Toggle(L("Smart self-corrections & stutters"), isOn: $app.settings.smartEdits) }
             Row(L("Screen context & cursor spacing"), L("Reads words on screen to spell names right, and adjusts spacing and capitals at your cursor.")) { Toggle(L("Screen context & cursor spacing"), isOn: $app.settings.contextAware) }
             Row(L("Learn from your corrections"), L("When you fix a misheard word in the text you dictated, or in the history, Whisper Ultra remembers it (in English and Chinese). It looks only at the box it typed into, for a few minutes.")) { Toggle(L("Learn from your corrections"), isOn: $app.settings.autoLearn) }
             Row(L("Learn the words you use"), !app.settings.keepRecordings ? L("Needs “Keep recordings” above: it finds the words in those.")
@@ -310,6 +310,9 @@ struct SettingsView: View {
             Row(L("Remove filler words"), L("Leaves out “um” and “uh”, and “呃” in Chinese.")) { Toggle(L("Remove filler words"), isOn: $app.settings.removeFillers) }
             Row(L("Numbers as digits"), L("Writes 25 instead of twenty five. Numbers below ten stay words, times become 6:30.")) { Toggle(L("Numbers as digits"), isOn: $app.settings.digits) }
             Row(L("Automatic lists"), L("“Grocery list, milk, eggs, and bread” becomes a list with bullets. “One, … Two, …” becomes a numbered one.")) { Toggle(L("Automatic lists"), isOn: $app.settings.lists) }
+            Row(L("Full stops and commas"), L("Without them, “Running late, sorry. See you at 6:30.” is typed as “Running late sorry See you at 6:30”. Question marks stay. Chat apps are Signal, WhatsApp, Telegram, Messages, Discord, LINE, WeChat and Viber.")) {
+                Picker(L("Full stops and commas"), selection: $app.settings.marks) { Text(L("Everywhere")).tag(Marks.everywhere); Text(L("Not in chat apps")).tag(Marks.notInChats); Text(L("Nowhere")).tag(Marks.nowhere) }.fixedSize()
+            }
             Row(L("Space after the text"), L("So the next dictation doesn't stick to this one.")) { Toggle(L("Space after the text"), isOn: $app.settings.trailingSpace) }
         }
         Section(L("Cleanup")) {
@@ -329,7 +332,7 @@ struct SettingsView: View {
                 : L("Auto uses the Mac's AI chip: the fastest, lowest memory (~110 MB), and leaves the rest of the Mac free.")) {
                 Picker(L("Hardware"), selection: $app.settings.hardware) { Text(L("Auto")).tag(Hardware.auto); Text(L("GPU")).tag(Hardware.gpu); Text(L("CPU")).tag(Hardware.cpu) }.fixedSize()
             }
-            Row(L("Unload model"), L("Cohere 2.0 Nano holds about 110 MB. After a quiet time it is let go. When you press the key it comes back within about a second, while you already talk.")) {
+            Row(L("Unload model"), L("Cohere 2.0 Nano holds about 110 MB. Kept ready, the text is there at once every time. Let go after a quiet time, it has to start again when you press the key.")) {
                 Picker(L("Unload model"), selection: $app.settings.unloadAfterMinutes) {
                     Text(L("Never")).tag(0); Text(L("After 5 minutes")).tag(5); Text(L("After 15 minutes")).tag(15); Text(L("After 1 hour")).tag(60)
                 }.fixedSize()
@@ -350,6 +353,9 @@ struct SettingsView: View {
                 Picker(L("Position"), selection: $app.settings.overlayPosition) { Text(L("Bottom")).tag(OverlayPosition.bottom); Text(L("Top")).tag(OverlayPosition.top) }.fixedSize()
             }
             Row(L("Open at login")) { Toggle(L("Open at login"), isOn: $app.settings.openAtLogin) }
+            if VersionCheck.isRelease {
+                Row(L("Update by itself"), L("Gets a new version when there is one and starts it while you're away from the Mac. Your words, settings and permissions stay.")) { Toggle(L("Update by itself"), isOn: $app.settings.updatesItself) }
+            }
             Row(L("Import from Wispr Flow"), app.importNote ?? L("Pulls any new dictionary words and snippets from Wispr Flow (read-only).")) {
                 Button(L("Import now")) { app.importWisprNow() }
             }
@@ -399,6 +405,9 @@ struct SetupSection: View {
             }
             if case .downloading(let p) = app.modelState {
                 Row(L("Downloading the speech model"), L("This happens only once and can take a few minutes. When it is done, hold {1}, say something and let go.", app.settings.shortcutKey.short)) { ProgressView(value: p).frame(width: 110) }
+            }
+            if app.modelHeavy {
+                Row(L("Free some disk space"), L("The Mac's disk is nearly full, so the speech model starts slowly and takes about 2 GB of memory instead of 110 MB. With {1} GB free it goes back to normal by itself.", String(format: "%.0f", Disk.needed.rounded(.up)))) { EmptyView() }
             }
             if case .failed(let why) = app.modelState {
                 step(L("The speech model is not working"), L(why), L("Try Again")) { app.engine.prepare(app.settings) }

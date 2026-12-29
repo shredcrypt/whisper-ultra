@@ -18,9 +18,42 @@ import SwiftUI
         // Only opens by itself when something has to be done first.
         if !CommandLine.arguments.contains("--quiet"), !app.isReady || app.handyRunning || app.formerRunning || CommandLine.arguments.contains("--show") { openWindow() }
         watchForHandy()
+        if VersionCheck.isRelease {
+            let t = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { self.app.version.tick(on: self.app.settings.updatesItself, away: self.isAway) } }
+            }
+            t.tolerance = 30
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppState.shared.refreshPermissions(); AppState.shared.engine.thread.run {} }
         }
+        // Accessibility was switched on or off for some app, maybe this one. The list is only right a moment later.
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(allowed), name: .init("com.apple.accessibility.api"), object: nil, suspensionBehavior: .deliverImmediately)
+        for n in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(back), name: n, object: nil)
+        }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(unlocked), name: .init("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        // Nobody is there any more: the microphone goes off, and nothing is typed into the lock screen.
+        for n in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(away), name: n, object: nil)
+        }
+        // Without `deliverImmediately` it would only come when this app is in front.
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(away), name: .init("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
+    }
+    /// Three minutes without a key or the mouse, the window is closed, and nothing is being said, typed, played or corrected.
+    private var isAway: Bool {
+        window == nil && !app.isDictating && !app.isWorking && !app.isTesting && !app.paster.isBusy && app.playing == nil && app.drafts.isEmpty && app.puttingBack.isEmpty
+            && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 180
+    }
+    @objc private func away(_ n: Notification) { app.setAside(n.name.rawValue) }
+    @objc private func allowed(_ n: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MainActor.assumeIsolated { AppState.shared.refreshPermissions(); self.watchPermissions() } }
+    }
+    @objc private func unlocked(_ n: Notification) { app.back() }
+    /// Awake, but usually still locked: then `unlocked` comes later.
+    @objc private func back(_ n: Notification) {
+        guard (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool != true else { return }
+        app.back()
     }
     /// Handy may start later, for example after a restart. Both would type then.
     private func watchForHandy() {
@@ -30,9 +63,26 @@ import SwiftUI
         }
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { openWindow(); return true }
+    /// What was said until now still gets into the history. That takes a fraction of a second.
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        guard app.isWorking || app.paster.isBusy else { return .terminateNow }
+        app.setAside("quitting", quitting: true)
+        let end = nowMs() + 5000, app = app
+        func look() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated {
+                if app.isWorking || app.paster.isBusy, nowMs() < end { look(); return }
+                // Its text may still be on the way to the main thread.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { NSApp.reply(toApplicationShouldTerminate: true) } }
+            } }
+        }
+        look()
+        return .terminateLater
+    }
     func applicationWillTerminate(_ n: Notification) {
+        app.paster.finishNow()                          // the old clipboard is back
         app.commitDrafts()                              // learned from now, or at the next start
         app.edits.finishNow()                           // an edit made just now still counts
+        app.dictation?.keptNow()                        // no text yet: its sound is read at the next start
         app.mic.restoreVolume(); app.voices.queue.sync {}; History.flush(); Log.flush()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
@@ -74,12 +124,18 @@ import SwiftUI
             if app.history.first.map(app.canPutBack) == true { add(L("That was me"), #selector(thatWasMe)) }
             m.addItem(.separator())
         }
+        let left = app.givenUp()
+        if !left.isEmpty {
+            add(L("{1} s could not be turned into text. Try again", max(1, left.map(KeptSounds.count).reduce(0, +) / 16_000)), #selector(tryKeptAgain))
+            m.addItem(.separator())
+        }
         add(L("Only my voice"), #selector(ownVoice)); m.items.last?.state = app.settings.onlyMyVoice ? .on : .off
         add(L("Settings and history…"), #selector(open), ",")
         add(L("Quit Whisper Ultra"), #selector(quit), "q")
     }
     @objc private func copyLast() { if let t = app.history.first(where: { !$0.text.isEmpty })?.text { app.paster.copy(t) } }
     @objc private func thatWasMe() { if let h = app.history.first { app.thatWasMe(h.id) } }
+    @objc private func tryKeptAgain() { app.tryKeptAgain() }
     @objc private func ownVoice() { app.toggleOwnVoice() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func open() { openWindow() }
@@ -122,7 +178,7 @@ if args.contains("--warm-up") {
     _ = s.migrateIfNeeded()
     let e = SpeechEngine(), done = DispatchSemaphore(value: 0), t = nowMs()
     e.onState = { switch $0 { case .ready, .failed: done.signal(); default: break } }
-    e.prepare(s); done.wait()
+    e.prepare(s); done.wait(); e.settle(120)
     if s.onlyMyVoice { VoiceFilter.warmUp() }
     print(String(format: "model \(e.state) after %.1f s, memory %.0f MB", (nowMs() - t) / 1000, Memory.footprintMB()))
     exit(e.state == .ready ? 0 : 1)

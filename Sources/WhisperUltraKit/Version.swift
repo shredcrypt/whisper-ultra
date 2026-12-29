@@ -37,6 +37,17 @@ public enum Version {
         case .failure(let p): return .unknown(have: running.number, why: p.why)
         }
     }
+    public enum Step: Equatable, Sendable { case wait, look, update, reopen }
+    /// What a copy that updates itself does now. `asked`: seconds since GitHub last answered, or didn't. It only changes anything while nobody is at the Mac.
+    public static func next(_ state: State, asked: Double, away: () -> Bool) -> Step {
+        switch state {
+        case .updating: return .wait
+        case .reopen: return away() ? .reopen : .wait
+        case .outdated: return away() ? .update : .wait
+        case .unknown, .failed: return asked > 3600 ? .look : .wait
+        case .checking, .latest: return asked > 6 * 3600 ? .look : .wait
+        }
+    }
     public struct Problem: Error, Equatable { public let why: String; public init(_ why: String) { self.why = why } }
 
     /// Only fetches a small public file. Nothing about the person or this Mac is sent along.

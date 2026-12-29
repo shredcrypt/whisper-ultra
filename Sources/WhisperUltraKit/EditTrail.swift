@@ -1,4 +1,9 @@
+import Foundation
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 /// Follows dictated texts inside a text box while the person goes on writing before, after and inside them.
 /// It only compares two readings of the box; it knows nothing about keys or apps.
@@ -248,7 +253,7 @@ extension Learning {
         return out
     }
     private static func isKnown(_ w: String) -> Bool {
-        isOrdinary(w) || NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        isOrdinary(w) || Spelling.knows(w)
     }
     /// Did it hear this wrong, or did he only change his mind, his grammar, or slip on a key?
     static func misheard(_ c: Change) -> Bool {
@@ -281,8 +286,7 @@ extension Learning {
     /// "lnie", "budgt": the spelling checker knows a word that is one key away.
     private static func isSlip(_ w: String) -> Bool {
         guard !isKnown(w) else { return false }
-        let r = NSRange(location: 0, length: w.utf16.count), c = NSSpellChecker.shared, k = Array(w.lowercased())
-        let near = ([c.correction(forWordRange: r, in: w, language: "en", inSpellDocumentWithTag: 0)].compactMap { $0 } + (c.guesses(forWordRange: r, in: w, language: "en", inSpellDocumentWithTag: 0) ?? []).prefix(3)).map { Array($0.lowercased()) }
+        let k = Array(w.lowercased()), near = Spelling.near(w).map { Array($0.lowercased()) }
         return k.count < 4 || near.contains { g in Polish.distance(g, k) <= 1 || (g.count == k.count && g.sorted() == k.sorted()) }
     }
     private static func sameStem(_ a: String, _ b: String) -> Bool {
@@ -293,4 +297,23 @@ extension Learning {
         guard (3...40).contains(w.count), !w.contains("/"), w.contains(where: \.isLetter), !isOrdinary(w), ContextPolish.looksLikeLearnWorthyTerm(w) else { return false }
         return w.dropFirst().contains(where: \.isUppercase) || w.contains("@") || (w.first!.isUppercase && !startsSentence)
     }
+}
+/// The spelling checker of the Mac or the iPhone.
+private enum Spelling {
+    #if os(macOS)
+    static func knows(_ w: String) -> Bool {
+        NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+    }
+    static func near(_ w: String) -> [String] {
+        let r = NSRange(location: 0, length: w.utf16.count), c = NSSpellChecker.shared
+        return [c.correction(forWordRange: r, in: w, language: "en", inSpellDocumentWithTag: 0)].compactMap { $0 } + (c.guesses(forWordRange: r, in: w, language: "en", inSpellDocumentWithTag: 0) ?? []).prefix(3)
+    }
+    #else
+    static func knows(_ w: String) -> Bool {
+        UITextChecker().rangeOfMisspelledWord(in: w, range: NSRange(location: 0, length: w.utf16.count), startingAt: 0, wrap: false, language: "en").location == NSNotFound
+    }
+    static func near(_ w: String) -> [String] {
+        Array((UITextChecker().guesses(forWordRange: NSRange(location: 0, length: w.utf16.count), in: w, language: "en") ?? []).prefix(3))
+    }
+    #endif
 }

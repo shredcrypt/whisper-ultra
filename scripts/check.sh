@@ -4,9 +4,12 @@ set -euo pipefail
 cd "${0:A:h}/.."
 swift build -c release 2>&1 | grep -E "error:|Compiling|Build complete" | tail -3
 # Independent checks at the same time, each with its own empty folder; every one has to be right. The two that also measure speed come last.
-out=$(mktemp -d); pids=(); names=()
-run() { names+=($1); (export WHISPER_ULTRA_HOME=$(mktemp -d); "${@:2}" > $out/$1 2>&1) & pids+=($!); }
-run rules .build/release/WhisperUltraCheck rules
+free=$(( $(df -k "$HOME" | tail -1 | awk '{print $4}') / 1000000 ))
+if (( free < 3 )); then echo "WRONG   only $free GB free on the disk: the speech model needs 3 to get ready, and recordings are not saved below 2"; exit 1; fi
+out=$(mktemp -d); pids=(); names=(); trap '[[ -d $out ]] && rm -rf "${out:?}"' EXIT
+run() { names+=($1); mkdir $out/$1.home; (export WHISPER_ULTRA_HOME=$out/$1.home; "${@:2}" > $out/$1 2>&1) & pids+=($!); }
+for k in 1 2 3 4; do run rules-$k .build/release/WhisperUltraCheck rules $k/4; done
+run rules-rest .build/release/WhisperUltraCheck rules rest
 run learning .build/release/WhisperUltraCheck learn
 run voice-2 .build/release/WhisperUltraCheck voice 2
 run chinese .build/release/WhisperUltraCheck chinese

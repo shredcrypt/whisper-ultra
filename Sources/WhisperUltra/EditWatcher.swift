@@ -11,9 +11,9 @@ final class EditWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "whisper-ultra.edits", qos: .utility)
     private var trail = EditTrail(), box: Box?, until = 0.0, missingSince = 0.0, cost = 0.0, resting = false
     private var next: DispatchWorkItem?, soon: DispatchWorkItem?
-    private var readAt = 0.0, keyAt = 0.0, returnAt = 0.0
+    private var readAt = 0.0, returnAt = 0.0
     private let lock = NSLock()
-    private var _watching = false
+    private var _watching = false, _keyAt = 0.0, _pressedAt = 0.0          // keys count from when they went down, not from when this queue gets to them
     private var watching: Bool { get { lock.withLock { _watching } } set { lock.withLock { _watching = newValue } } }
     static let minutes = 4.0
 
@@ -37,9 +37,9 @@ final class EditWatcher: @unchecked Sendable {
     func key(isReturn: Bool) {
         guard watching else { return }
         let t = nowMs()
+        lock.withLock { if isReturn { _pressedAt = t } else { _keyAt = t } }
         queue.async { [self] in
-            if isReturn { returnAt = t; look(); return }
-            keyAt = t
+            if isReturn { returnAt = nowMs(); look(); return }       // not `t`: a very busy Mac may come to it late
             soon?.cancel()
             let w = DispatchWorkItem { [weak self] in self?.look() }
             soon = w; queue.asyncAfter(deadline: .now() + max(0.06, cost * 3 / 1000), execute: w)       // an app that is slow to answer is asked less often
@@ -71,7 +71,8 @@ final class EditWatcher: @unchecked Sendable {
         }
         missingSince = 0
         // Whole only if the box was read after the last letter, before Return emptied it.
-        let sent = t - returnAt < 1500 && readAt > keyAt + 40
+        let (keyAt, pressedAt) = lock.withLock { (_keyAt, _pressedAt) }
+        let sent = t - max(returnAt, pressedAt) < 1500 && readAt > keyAt + 40
         hand(trail.read(v, at: t, sent: sent, cursor: box.cursor))
         readAt = t
         if t > until, t - trail.changedAt > 30_000 { finish() }

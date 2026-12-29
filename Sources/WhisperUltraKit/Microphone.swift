@@ -1,3 +1,4 @@
+#if os(macOS)
 import AVFoundation
 import AudioToolbox
 import CoreAudio
@@ -44,14 +45,15 @@ public final class Microphone {
     private let ring = UnsafeMutablePointer<Float>.allocate(capacity: ringSize)
     private let written = Atomic<Int>(0)
     private let endTime = Atomic<UInt64>(0)          // bit pattern of a Double: ms of the last sample written
-    private let failed = Atomic<Int>(0)
+    /// The error, and which opening of the microphone it came from: the one before may report late.
+    private let failed = Atomic<Int>(0), opened = Atomic<Int>(0)
     private var read = 0
     private let scratch = UnsafeMutablePointer<Float>.allocate(capacity: 8192 * 2)
     private let list = AudioBufferList.allocate(maximumBuffers: 2)
     private let wake = DispatchSemaphore(value: 0)
     private let control = DispatchQueue(label: "whisper-ultra.microphone", qos: .userInteractive)
     private var worker: Thread?
-    private var wanted: [String] = [], nominal = 0.0, lastRecovery = -10_000.0
+    private var wanted: [String] = [], nominal = 0.0, recovered: [Double] = []
     private var rateWatch: (AudioDeviceID, AudioObjectPropertyListenerBlock)?
     private var louder: (id: AudioDeviceID, was: Float, set: Float)?     // its volume before we turned it up
     private var full = true
@@ -180,14 +182,11 @@ public final class Microphone {
         let t = nowMs()
         control.async { [self] in
             do {
-                if isRunning, wanted == self.wanted, unit != nil { done(.success(0)); turnUp(); return }
-                let preparedMatch = !isRunning && wanted == self.wanted && unit != nil
+                // A better one may have been plugged in since: the first of the list that is there now counts, not the one opened before.
+                let same = unit != nil && Self.pick(wanted)?.id == device
                 self.wanted = wanted
-                if !preparedMatch {
-                    if isRunning, Self.pick(wanted)?.id == device { done(.success(0)); turnUp(); return }
-                    if isRunning { close() }
-                    try open(wanted)
-                }
+                if isRunning, same { done(.success(0)); turnUp(); return }
+                if !same { if isRunning { close() }; try open(wanted) }
                 guard let unit else { throw Failure.none }
                 fresh()
                 turnUp()
@@ -214,12 +213,15 @@ public final class Microphone {
     /// The sound stopped or its format changed while recording: open the microphone again and go on.
     private func recover(_ why: String) {
         guard isRunning else { close(); return }
-        let name = deviceName, again = nowMs() - lastRecovery < 1000
+        // A headset may change twice while it goes from music to talking. More often than that and it is not going to work.
+        recovered = recovered.filter { nowMs() - $0 < 3000 }
+        let name = deviceName, again = recovered.count >= 3
         Log.write("microphone: \(name) \(why)\(again ? "" : ", opening it again")")
-        lastRecovery = nowMs()
+        recovered.append(nowMs())
         close()
         if !again, (try? open(wanted)) != nil, let unit {
             fresh()
+            turnUp()
             if AudioOutputUnitStart(unit) == noErr { isRunning = true; return }
             close()
         }
@@ -272,6 +274,7 @@ public final class Microphone {
         try check(AudioUnitInitialize(unit), "prepare")
         nominal = Self.nominalRate(d.id)
         self.wanted = wanted
+        opened.add(1, ordering: .relaxed)
         gate.withLock {
             self.unit = unit; device = d.id; _deviceName = d.name; channels = ch; rate = hw.mSampleRate
             inFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
@@ -309,7 +312,7 @@ public final class Microphone {
         list.count = channels
         for c in 0..<channels { list[c] = AudioBuffer(mNumberChannels: 1, mDataByteSize: frames * 4, mData: scratch + c * 8192) }
         let s = AudioUnitRender(unit, flags, time, bus, frames, list.unsafeMutablePointer)
-        guard s == noErr else { failed.store(Int(s), ordering: .relaxed); wake.signal(); return s }
+        guard s == noErr else { failed.store(opened.load(ordering: .relaxed) << 32 | Int(UInt32(bitPattern: s)), ordering: .relaxed); wake.signal(); return s }
         let at = written.load(ordering: .relaxed), mask = Self.ringSize - 1
         if channels == 2 { for i in 0..<n { ring[(at + i) & mask] = (scratch[i] + scratch[8192 + i]) * 0.5 } }
         else { for i in 0..<n { ring[(at + i) & mask] = scratch[i] } }
@@ -330,7 +333,7 @@ public final class Microphone {
     }
     private func drain() {
         let bad = failed.exchange(0, ordering: .relaxed)
-        if bad != 0 { control.async { [self] in recover("stopped sending sound (\(bad))") } }
+        if bad != 0 { control.async { [self] in if bad >> 32 == opened.load(ordering: .relaxed) { recover("stopped sending sound (\(Int32(truncatingIfNeeded: bad)))") } } }
         gate.lock(); defer { gate.unlock() }
         let end = written.load(ordering: .acquiring), stamp = Double(bitPattern: endTime.load(ordering: .relaxed))
         if end - read > Self.ringSize { Log.write("microphone: the Mac was too busy, some sound was lost"); read = end - Self.ringSize / 2 }
@@ -352,3 +355,4 @@ public final class Microphone {
         onSound?(UnsafeBufferPointer(start: out.floatChannelData![0], count: m), stamp)
     }
 }
+#endif

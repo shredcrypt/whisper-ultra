@@ -61,7 +61,8 @@ public final class Polish {
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
         "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
         "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "billion",
-        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+        "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth"
     ]
     private static let weekdayWords: Set<String> = [
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "today", "tomorrow", "yesterday"
@@ -71,10 +72,10 @@ public final class Polish {
     ]
     // MARK: Does the new wording really replace the old one?
 
-    private enum Kind { case number, day, dayPart, month, clock }
-    private static func kind(_ word: String) -> Kind? {
+    enum Kind { case number, day, dayPart, month, clock }
+    static func kind(_ word: String) -> Kind? {
         let w = bare(word).trimmingCharacters(in: CharacterSet(charactersIn: "$€£%"))
-        if numberWords.contains(w) { return .number }
+        if numberWords.contains(w) || w.utf8.contains(45) && isTens(w) { return .number }
         if let f = w.first, f.isNumber, w.allSatisfy({ $0.isNumber || ":.,".contains($0) }) || ["st", "nd", "rd", "th"].contains(String(w.drop { $0.isNumber })) { return .number }
         if weekdayWords.contains(w) || ["tonight", "now", "later"].contains(w) { return .day }
         if monthWords.contains(w) { return .month }
@@ -82,10 +83,16 @@ public final class Polish {
         if ["am", "pm", "a.m", "p.m", "o'clock", "o’clock"].contains(w) { return .clock }
         return nil
     }
+    /// "thirty-five"
+    private static func isTens(_ w: String) -> Bool { let p = w.split(separator: "-").map(String.init); return p.count == 2 && Swaps.Text.tens.contains(p[0]) && Swaps.Text.units.contains(p[1]) }
     static func isNumber(_ word: String) -> Bool { kind(word) == .number }
     /// A day, a month, a time or a number.
     static func isPlan(_ word: String) -> Bool { kind(word) != nil }
-    private static func isName(_ word: String) -> Bool {
+    static func isMonthOrDay(_ word: String) -> Bool { weekdayWords.contains(bare(word)) && !["today", "tomorrow", "yesterday"].contains(bare(word)) || monthWords.contains(bare(word)) }
+    static func isPlural(_ w: String) -> Bool { w.count > 3 && w.hasSuffix("s") && !w.hasSuffix("ss") }
+    /// In the middle of a sentence a capital is enough to make it a name ("Bob Smith").
+    static func isNameLike(_ w: String) -> Bool { w.first(where: \.isLetter)?.isUppercase == true && !isFunctionWord(w) && kind(w) == nil && !bare(w).hasPrefix("i'") && !bare(w).hasPrefix("i’") }
+    static func isName(_ word: String) -> Bool {
         let w = bare(word)
         guard word.first(where: \.isLetter)?.isUppercase == true, w != "i", !w.hasPrefix("i'"), !w.hasPrefix("i’") else { return false }
         return !EnglishWords.containsExactLowercase(w) || ContextPolish.commonWordNames.contains(w)
@@ -147,15 +154,9 @@ public final class Polish {
     private static let inlineCorrections: [[String]] = [
         ["wait", "no"], ["no", "wait"], ["actually", "no"], ["sorry", "no"], ["oops", "no"], ["or", "rather"]
     ]
-    /// These also mean other things ("I mean, it's great", "two dogs, no cats"), so they only swap a time, day or number for another one,
-    /// or a name for another name, and only when nothing else follows: "at five, I mean six", "to Bob, no, Alice".
-    private static let softCorrections: [[String]] = [
-        ["no", "make", "that"], ["no", "make", "it"], ["no", "i", "mean"], ["no", "i", "meant"], ["sorry", "i", "mean"], ["sorry", "i", "meant"], ["or", "actually"], ["i", "mean"], ["i", "meant"],
-        ["actually", "make", "that"], ["actually", "make", "it"], ["make", "that"], ["actually"], ["sorry"], ["no"]
-    ]
     /// Natural sentence-level self-correction phrases handled when `smartEdits` is enabled.
     private static let sentenceCorrections: [[String]] = [
-        ["scratch", "that"], ["never", "mind"]
+        ["scratch", "that"], ["scrap", "that"], ["never", "mind"]
     ]
 
     public convenience init(settings: Settings, extraTerms: [String] = []) {
@@ -228,29 +229,142 @@ public final class Polish {
         }
     }
 
-    public func run(_ words: [Word]) -> [Word] {
-        if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.run(words) }
-        var w = obeyCue(han.map { h in words.map { var x = $0; x.text = h.spell(x.text); return x } } ?? words)
-        w = dropFillers(w)
+    /// `last`: this is the final text, not a preview. Then the whole of it is also read by `Tidy`: a preview still ends in half a thought.
+    public func run(_ words: [Word], last: Bool = false) -> [Word] {
+        if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.run(words, last: last) }
+        var w = spell(tidied(words, last: last))
+        if digits { w = Codes.joined(Numbers.run(Codes.run(w))) }
+        if !snippets.isEmpty || !insideSnippets.isEmpty { w = expandSnippets(w) }
+        return w
+    }
+
+    /// Without what was a slip. Where the clean-up would take out something that was meant, those words stay and it is done once more.
+    private func tidied(_ said: [Word], last: Bool) -> [Word] { let w = settled(said, last: last).clean; return smartEdits ? Unsure.bareDay(said, w) : w }
+    private func settled(_ said: [Word], last: Bool) -> (said: [Word], clean: [Word]) {
+        var said = said
+        if smartEdits, english { for k in Unsure.bothStand(said) { said[k].kept = true } }
+        var w = cleaned(said, last: last)
+        if smartEdits { w = Unsure.bareName(said, w) }
+        guard smartEdits else { return (said, w) }
+        for _ in 0..<4 {
+            let stay = Unsure.held(said, w).filter { !said[$0].kept }
+            guard !stay.isEmpty else { break }
+            for k in stay { said[k].kept = true }
+            w = Unsure.bareName(said, cleaned(said, last: last))
+        }
+        return (said, w)
+    }
+    private func cleaned(_ words: [Word], last: Bool) -> [Word] {
+        let said = words
+        let words = corrected(smartEdits ? Unsure.toldTwice(Stays.guarded(Stays.guarded(words, Unsure.otherTime), Unsure.newThing)) : words)
+        var w = Stays.guarded(han.map { h in words.map { var x = $0; x.text = h.spell(x.text); return x } } ?? words, obeyCue)
+        w = Self.brokenOff(w, Stays.guarded(w, dropFillers))
         if !fillers.isEmpty, w.contains(where: { $0.text.contains("呃") || $0.text.contains("額") || $0.text.contains("额") }) {
             w = w.compactMap { var x = $0; x.text = Chinese.withoutHesitation(x.text); return x.text.contains { !$0.isPunctuation && !$0.isWhitespace } || $0.text == x.text ? x : nil }
         }
-        if smartEdits { w = Repeats.run(w) }
-        w = spell(w)
-        if digits { w = Numbers.run(w) }
-        if !snippets.isEmpty || !insideSnippets.isEmpty { w = expandSnippets(w) }
+        if smartEdits { w = Stays.guarded(w, Repeats.run) }
+        if smartEdits, last { w = Stays.guarded(w, Tidy.shared.clean) }
+        // "I'd like a coffee, no, a tea, no milk."
+        if english, said.count > w.count {
+            for k in w.indices.dropLast() where w[k].text.last?.isLetter == true && Self.bare(w[k + 1].text) == "no" {
+                if let j = said.firstIndex(where: { $0.start == w[k + 1].start && Self.bare($0.text) == "no" }), j > 0, let p = said[..<j].last(where: { !["um", "uh", "er", "erm", "uhm", "hmm"].contains(Self.bare($0.text)) }), p.start == w[k].start, p.text.last == ",", said[j - 1].start == p.start || said[j].text.last == "," { w[k].text += "," }
+            }
+        }
+        // "Can we move it to, hmm, let's say next week?"
+        if english, words.count > w.count { for k in w.indices.dropLast(2) where ["let's", "let’s"].contains(Self.bare(w[k + 1].text)) && Self.bare(w[k + 2].text) == "say" && ["to", "at", "for", "on", "in", "by", "around", "from", "with"].contains(Self.bare(w[k].text)) && w[k].text.last?.isLetter == true { w[k].text += "," } }
         return w
+    }
+
+    /// Without what was taken back out loud, and without looking for the word aloud.
+    private func corrected(_ words: [Word]) -> [Word] {
+        guard smartEdits else { return words }
+        guard words.count > 200 else { return correctedPart(words) }
+        // A long dictation goes piece by piece, so the last slip in it is put right like the first. No piece begins with what takes the one before it back.
+        var out: [Word] = [], a = 0
+        while a < words.count {
+            let far = min(words.count, a + 150)
+            var z = words.count - a <= 200 ? words.count : (a + 80..<far).last { Self.cuts(words, $0) }.map { $0 + 1 } ?? far
+            if z < words.count, z == far, !Self.cuts(words, z - 1) { z = (far..<words.count).first { Self.cuts(words, $0) }.map { $0 + 1 } ?? words.count }
+            out += correctedPart(Array(words[a..<z])); a = z
+        }
+        return out
+    }
+    private static let takesBack: Set<String> = ["no", "nope", "sorry", "actually", "wait", "scratch", "strike", "oh", "oops", "or", "i", "um", "uh", "er", "erm", "hmm", "well", "correction", "delete", "undo", "forget", "make", "rather", "not", "hang", "hold", "never", "that's", "that’s", "ignore", "cancel", "remove", "start", "and", "but"]
+    /// A sentence ends here, and the next one stands on its own.
+    private static func cuts(_ words: [Word], _ k: Int) -> Bool {
+        guard k + 1 < words.count, ".?!".contains(words[k].text.last ?? " "), !words[k].text.hasSuffix("..") else { return false }
+        return !takesBack.contains(bare(words[k + 1].text)) && bare(words[k + 1].text).count > 1
+    }
+    private func correctedPart(_ words: [Word]) -> [Word] {
+        let run = { (w: [Word]) in Self.closed(w, Stays.guarded(Stays.marked(self.english ? Stays.guarded(Stays.own(w)) { Swaps.run(Aloud.run(Swaps.withReason(Slips.putRight($0)))) } : w)) { Repair.run(Tidy.carried($0)) }) }
+        let out = run(words), quotes = Stays.quotes(words)
+        guard english, quotes > 1, quotes % 2 == 0, Stays.quotes(out) % 2 == 1 else { return out }
+        // "\"You first,\" said Tom. \"No, you first,\" said Lina.": two people, and neither takes the other's words back.
+        var all: [Word] = [], s = 0
+        for k in words.indices where k == words.count - 1 || Repair.ends(words[k]) {
+            let part = Array(words[s...k]), new = run(part)
+            all += Stays.quotes(new) % 2 == Stays.quotes(part) % 2 ? new : part
+            s = k + 1
+        }
+        return all
+    }
+
+    /// "a red car, no, not red, blue." is "a blue car.": the end of a sentence stays its end. "On Saturday, actually Sunday, the weather's better." keeps its last comma.
+    private static func closed(_ before: [Word], _ after: [Word]) -> [Word] {
+        guard after.count < before.count else { return after }
+        var out = after, j = 0
+        for k in after.indices where after[k].text.count > 1 && after[k].text.last == "," {
+            // The word that comes next was the first of a sentence, or nothing comes next.
+            if k + 1 < after.count { while j < before.count, before[j].start < after[k + 1].start { j += 1 } } else { j = before.count }
+            guard j > 0, j == before.count || before[j].start == after[k + 1].start && after[k + 1].text.first?.isUppercase == true, let m = before[j - 1].text.last, ".?!".contains(m) else { continue }
+            out[k].text = after[k].text.dropLast() + String(m)
+        }
+        // "It's in Berlin, no, Munich, a big hall near the station.", but "Give Tom, no, Lee, the keys."
+        func aside(_ k: Int) -> Bool {
+            let from = (0..<k).last { Repair.ends(after[$0]) }.map { $0 + 1 } ?? 0, b = after[from...(k + 1)].map { Self.bare($0.text) }
+            return ["a", "an", "the"].contains(b[b.count - 1]) && !Self.isFunctionWord(b[b.count - 2]) && Self.bare(before[j - 1].text) == b[b.count - 2] && b.count > 3 && !(k + 2 < after.count && ["day", "week", "month", "year", "night", "piece", "person", "head"].contains(Self.bare(after[k + 2].text))) && !b.contains { ["give", "gave", "send", "sent", "show", "tell", "bring", "buy", "get", "make", "hand", "pass", "lend", "offer", "teach", "pay", "ask", "read", "write", "leave", "call", "is", "are", "was", "were", "wish", "owe", "times"].contains($0) }
+        }
+        // "90 euros for the hotel, breakfast included", "four years, mostly on night shifts"
+        func adds(_ k: Int) -> Bool {
+            let b = after[k..<min(after.count, k + 2)].map { Self.bare($0.text) }
+            return ["mostly", "mainly", "usually", "including", "ideally", "preferably", "especially"].contains(b[0]) || b.count > 1 && ["included", "excluded"].contains(b[1])
+        }
+        j = 0
+        for k in after.indices.dropLast() where after[k].text.last.map({ $0.isLetter || $0.isNumber }) == true {
+            while j < before.count, before[j].start < after[k + 1].start { j += 1 }
+            guard j > 0, j < before.count, before[j].start == after[k + 1].start, before[j - 1].text.last == ",", Self.bare(before[j - 1].text) == Self.bare(after[k].text) || Self.isNumber(Self.bare(before[j - 1].text)), Stays.speaks(after, k + 1) || aside(k) || adds(k + 1) else { continue }
+            out[k].text += ","
+        }
+        // "candles, napkins, two, make that three, bottles of lemonade": three bottles.
+        for k in after.indices.dropFirst().dropLast(2) where out[k].text.last == "," && Self.isNumber(Self.bare(after[k].text)) && Self.bare(after[k + 2].text) == "of" && Self.isPlural(Self.bare(after[k + 1].text)) {
+            if let j = before.firstIndex(where: { $0.start == after[k].start }), j > 0, before[j - 1].start > after[k - 1].start { out[k].text.removeLast() }
+        }
+        return out
+    }
+
+    /// "I wanted to, um, can you call me back?": the pause stays where the one thing ends and the other begins.
+    private static func brokenOff(_ before: [Word], _ after: [Word]) -> [Word] {
+        guard after.count < before.count, after.count > 3 else { return after }
+        var out = after
+        for k in 1..<(after.count - 2) where ["to", "should", "could", "would", "might"].contains(bare(after[k].text)) && after[k].text.last?.isLetter == true {
+            guard ["can", "could", "would", "will", "are", "did", "do", "have"].contains(bare(after[k + 1].text)), ["you", "we"].contains(bare(after[k + 2].text)),
+                  let j = before.firstIndex(where: { $0.start == after[k + 1].start }), j > 0, before[j - 1].start > after[k].start else { continue }
+            out[k].text += ","
+        }
+        return out
     }
 
     /// Everything that was said, when a spoken self-correction or the clean-up of doubled words took part of it back. The history keeps it.
     public func takenBack(_ words: [Word]) -> String? {
         if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.takenBack(words) }
-        let after = obeyCue(words)
+        let words = settled(words, last: true).said, after = Stays.guarded(corrected(smartEdits ? Unsure.toldTwice(Stays.guarded(Stays.guarded(words, Unsure.otherTime), Unsure.newThing)) : words), obeyCue)
         if after.count < words.count { return Self.text(words) }
         // Doubled words that may have been meant ("much much better") are kept too; "I I" and "the the" are not worth a line.
         guard smartEdits else { return nil }
+        let kept = Stays.guarded(dropFillers(after), Repeats.run)
+        if Stays.guarded(kept, Tidy.shared.clean).count < kept.count { return Self.text(words) }
         let b = after.map { Self.bare($0.text) }
-        let gone = Repeats.run(after).map { Self.bare($0.text) }.difference(from: b).removals
+        let gone = Stays.guarded(after, Repeats.run).map { Self.bare($0.text) }.difference(from: b).removals
         let meant = gone.contains { if case .remove(_, let w, _) = $0 { w.count >= 4 && !Self.smallWords.contains(w) } else { false } }
         return meant ? Self.text(words) : nil
     }
@@ -259,7 +373,83 @@ public final class Polish {
     /// The words with their spoken lists written as lists, or nil when there is none in them. Only for the final text: a preview that jumps between lines cannot be read.
     public func list(_ words: [Word]) -> String? {
         if let otherLanguage, !Self.isEnglish(words.map(\.text), language: "auto") { return otherLanguage.list(words) }
-        return lists ? Lists.text(words) : nil
+        if lists, english, let w = Swaps.Text(words).headings(), let t = written(w), t.contains("\n") { return Lists.withLetters(Lists.after(t), w) }
+        if lists, english, let w = Aloud.listed(words), let t = written(w), Self.isList(t) { return Lists.withLetters(Lists.after(t), w) }
+        return written(words).map { english ? Lists.withLetters(Lists.after($0), words) : $0 }
+    }
+    /// "Can you get these from: the chemist, plasters, …": the first of them says where from.
+    private static func fromWhere(_ t: String) -> String {
+        guard let r = t.range(of: " from:\n- ") else { return t }
+        let rest = t[r.upperBound...].split(separator: "\n", omittingEmptySubsequences: false)
+        guard rest.count > 3, rest[1].hasPrefix("- "), rest[2].hasPrefix("- "), rest[3].hasPrefix("- ") , let f = rest[0].split(separator: " ").first, ["the", "my", "our", "your"].contains(f.lowercased()), rest[0].split(separator: " ").count < 4, ["these", "following", "this", "stuff", "things", "need"].contains(where: { t[..<r.lowerBound].lowercased().contains($0) }) else { return t }
+        return t[..<r.lowerBound] + " from " + f.lowercased() + rest[0].dropFirst(f.count) + ":\n" + rest.dropFirst().joined(separator: "\n")
+    }
+    /// "Roll: six, six, six" is no list, and nothing on a list ends in the middle: "maybe something for | tea".
+    private static func isList(_ t: String) -> Bool {
+        let items = t.split(separator: "\n").filter { $0.hasPrefix("- ") }.map { $0.dropFirst(2).lowercased() }
+        guard items.count > 1 else { return true }
+        // "Things I need: plasters:" with the rest below
+        if let h = t.components(separatedBy: "\n- ").first?.split(separator: "\n").last, h.hasSuffix(":"), h.dropLast().contains(": ") { return false }
+        // "My goals are modest, sleep, eat and read.", "The tasks are done, the floors, the windows and the sinks."
+        if ["modest", "short", "done", "simple", "long", "clear", "easy", "ready", "over", "finished", "small", "big", "huge", "different", "endless", "empty", "full", "tiny", "complete", "ambitious", "strict", "obvious", "few", "many"].contains(items[0]), let h = t.components(separatedBy: "\n- ").first, h.hasSuffix(" are:") || h.hasSuffix(" is:") || h.hasSuffix(" were:") { return false }
+        // "The plan is simple: eat, sleep, and repeat.", "Split it three ways: rent, food, and everything else."
+        if let h = t.components(separatedBy: "\n- ").first?.lowercased(), !h.contains("\n"), ["simple", "light", "clear", "obvious", "easy", "short", "ways"].contains(where: { h.hasSuffix(" " + $0 + ":") }), items.allSatisfy({ $0.split(separator: " ").count < 5 }) { return false }
+        // "There are three things I love about this city, the trams, the markets and the noise."
+        if let h = t.components(separatedBy: "\n- ").first?.lowercased(), !h.contains("\n"), h.split(separator: " ").count > 2, ["about", "from", "of", "with", "in"].contains(where: { h.hasSuffix(" " + $0 + ":") }), let f = items[0].split(separator: " ").first, ["the", "this", "that", "my", "your", "our", "his", "her", "their", "these", "those"].contains(String(f)) { return false }
+        // "Our code is 4, 8, 16."
+        if items.allSatisfy({ $0.allSatisfy { $0.isNumber || " .,".contains($0) } }) { return false }
+        // "Three reasons, cost, time and nerves, kept me away.": with the last one it is more than was counted, so the sentence goes on.
+        if let h = t.components(separatedBy: "\n- ").first?.split(separator: "\n").last?.lowercased().split(separator: " ").map({ bare(String($0)) }), let n = h.compactMap({ ["two", "three", "four", "five", "six", "seven", "eight", "nine"].firstIndex(of: $0).map { $0 + 2 } ?? Int($0) }).last {
+            let all = items.flatMap { $0.components(separatedBy: " and ") }, last = items[items.count - 1].split(separator: " ").first.map(String.init) ?? ""
+            if all.count == n + 1, items.dropLast().contains(where: { $0.contains(" and ") }) || items.count == n + 1 && (["nothing", "we", "i", "they", "it", "all", "are", "is", "need", "needs", "make", "makes", "matter", "have", "has"].contains(last) || Tidy.pasts.contains(last) && !isDoingNow(last)) { return false }
+        }
+        return !(items.count > 2 && Set(items).count == 1) && !(items[0] == "a" && items.contains("b")) && !items[0].hasPrefix("item ") && !items.contains { i in [" for", " of", " the", " a", " an", " and", " or", " my", " your", " our"].contains { i.hasSuffix($0) } }
+    }
+    private static func isDoingNow(_ w: String) -> Bool { Kinds.isDoing(w) && !w.hasSuffix("ed") }
+    private func written(_ words: [Word]) -> String? {
+        // "new line" and "new paragraph", said out loud
+        if lists, let x = Self.joinedUp(words), var t = found(x.0) {
+            if let old = x.2 { for (a, z) in [("The ", "That "), ("the ", "that ")] { t = t.replacingOccurrences(of: a + old, with: z + old) } }
+            return x.1.isEmpty ? t : t + "\n\n" + (list(x.1) ?? Self.text(x.1))
+        }
+        if lists, let t = Lists.shaped(words) { return t }
+        if lists, let parts = Lists.broken(words) ?? Lists.nextLines(words) { return parts.map { $0.isEmpty ? "" : list($0) ?? Self.text($0) }.joined(separator: "\n") }
+        guard lists else { return nil }
+        return found(words)
+    }
+    /// "…, and a small brush. Oh, and masking tape.", "…, leeks, that's it. Can you check …": the last one was said after a full stop, and what closes the list is not in it.
+    private static func joinedUp(_ words: [Word]) -> ([Word], [Word], String?)? {
+        let b = words.map { bare($0.text).replacingOccurrences(of: "’", with: "'") }
+        func plain(_ k: Int, _ m: String) -> Word { var x = words[k]; while let l = x.text.last, ",.?!;:…".contains(l), x.text.count > 1 { x.text.removeLast() }; x.text += m; return x }
+        for i in b.indices where i > 4 {
+            let s = (0..<(i - 1)).last { Repair.ends(words[$0]) }.map { $0 + 1 } ?? 0
+            guard words[s..<i].filter({ $0.text.last == "," }).count > 1 else { continue }
+            if b[i] == "oh", Repair.ends(words[i - 1]), i + 2 < b.count, b[i + 1] == "and", let r = (i + 2..<b.count).first(where: { Repair.mark(words[$0]) != nil }), Repair.ends(words[r]), words[r].text.last != "?", r - i < 7,
+               !b[(i + 2)...r].contains(where: { Self.subjectPronouns.contains($0) || Tidy.helpers.contains($0) || $0.contains("'") }), !Lists.isChore(b[i + 2]) || b[i + 2].hasSuffix("ing") {
+                // The list was read already: one more line for it.
+                if let d = (0..<i).last(where: { b[$0] == "dash" }), d > 1, i - d < 9, b[d - 1] == "line", b[d - 2] == "new" {
+                    var line = Array(words[..<i]); line += words[(d - 2)...d]; line += words[(i + 2)...r]
+                    return (line, r + 1 < b.count ? Array(words[(r + 1)...]) : [], nil)
+                }
+                var all = Array(words[..<i]); all[i - 1] = plain(i - 1, ",")
+                if let a = (s..<i).last(where: { b[$0] == "and" }), Repair.mark(words[a - 1]) == ",", i - a < 6 { all.remove(at: a) }
+                return (all + words[(i + 1)...r], r + 1 < b.count ? Array(words[(r + 1)...]) : [], nil)
+            }
+            if ["that's", "that"].contains(b[i]), words[i - 1].text.last == ",", let z = b[i] == "that" ? (i + 3 < b.count && b[i + 1] == "is" ? i + 2 : nil) : (i + 1 < b.count ? i + 1 : nil), ["it", "all", "everything"].contains(b[z]), Repair.ends(words[z]) {
+                var all = Array(words[..<i]); all[i - 1] = plain(i - 1, ".")
+                return (all, Array(words[(z + 1)...]), nil)
+            }
+        }
+        // "two lemons and that cheese you like"
+        if let i = b.indices.dropLast(3).last(where: { b[$0] == "and" && b[$0 + 1] == "that" }), i > 4, words[i - 1].text.last != ".", let r = (i..<b.count).first(where: { Repair.mark(words[$0]) != nil }), Repair.ends(words[r]), r - i < 8, r - i > 3, b[(i + 3)...r].contains(where: { Self.subjectPronouns.contains($0) }), !isFunctionWord(b[i + 2]) {
+            var all = Array(words[...r]); all[i + 1].text = "the"
+            return (all, Array(words[(r + 1)...]), words[i + 2].text)
+        }
+        return nil
+    }
+    private func found(_ words: [Word]) -> String? {
+        for f in [Lists.shaped, Lists.text, Lists.steps, Tidy.shared.list, Lists.talked] { if let t = f(words).map(Self.fromWhere), Self.isList(t) { return t } }
+        return nil
     }
 
     public static func text(_ words: [Word]) -> String { words.map(\.text).joined(separator: " ") }
@@ -315,7 +505,32 @@ public final class Polish {
                     break
                 }
             }
+            // "The kid said, scratch that, and we all laughed": those words were said by someone.
+            if smartEdits, let phrase = matchedSentence, i > 0, ["said", "says", "say", "goes", "like", "called"].contains(Self.bare(words[i - 1].text)), i + phrase.count < words.count, ["and", "so", "but"].contains(Self.bare(words[i + phrase.count].text)) { out += words[i..<(i + phrase.count)]; i += phrase.count; continue }
             if let phrase = matchedSentence {
+                // "We leave on the third, scratch that, on the fourth" only takes the end back, not the whole sentence.
+                let next = i + phrase.count
+                if smartEdits, phrase != ["never", "mind"], next < words.count, let l = out.last?.text.last, !".?!".contains(l), nextChunkCount(from: next, stopAtComma: true) > 0 {
+                    let from = out.lastIndex { ".?!".contains($0.text.last ?? " ") }.map { $0 + 1 } ?? 0, b = out[from...].map { Self.bare($0.text) }
+                    let repl = words[next..<(next + nextChunkCount(from: next, stopAtComma: true))].map(\.text)
+                    let again = repl.count > 1 && repl[0] == repl[0].lowercased() && !Self.isFunctionWord(repl[0])      // "Remind me to buy milk, scratch that, buy bread"
+                    let drop = again && b.contains(Self.bare(repl[0])) ? b.count - b.lastIndex(of: Self.bare(repl[0]))! : ["on", "at", "in", "to", "for", "from", "with", "by", "after", "before", "until"].contains(Self.bare(repl[0])) ? b.lastIndex(of: Self.bare(repl[0])).map { b.count - $0 }
+                        : repl.count <= 3 && b.count > repl.count && repl.contains(where: { Self.kind($0) != nil }) ? Self.replaces(out[from...].map(\.text), repl) : nil
+                    // "The wifi password is sunflower, scratch that, it's marigold now" → "The wifi password is marigold now"
+                    if ["it's", "it’s", "they're", "they’re"].contains(Self.bare(repl[0])), repl.count > 1, let v = b.lastIndex(where: { ["is", "are"].contains($0) }), v > 0, v < b.count - 1 {
+                        out.removeLast(b.count - v - 1); i = next + 1
+                        continue
+                    }
+                    if let drop, drop < b.count {
+                        out.removeLast(drop); i = next
+                        continue
+                    }
+                }
+                // "I'm thinking pasta for dinner, scratch that, sushi": nobody can tell what gives way, so all of it stays to be seen.
+                if smartEdits, next < words.count, !out.isEmpty {
+                    let new = words[next..<(next + nextChunkCount(from: next))].map { Self.bare($0.text) }
+                    if !new.isEmpty, new.count <= 5, !new.contains(where: { Self.subjectPronouns.contains($0) || $0.contains("'") || $0.contains("’") || Tidy.helpers.contains($0) }), !Kinds.isDoing(new[0]) || new.count == 1 { out += words[i..<next]; i = next; continue }
+                }
                 if !out.isEmpty { out.removeLast() }
                 while let l = out.last?.text.last, !".?!".contains(l) { out.removeLast() }
                 i += phrase.count; raise = true
@@ -351,37 +566,15 @@ public final class Polish {
                     // NOT "sorry, no rush." or "actually, no complaints." where "no" modifies the following noun.
                     let punctAfterCue = ",.?!;:…—–-".contains(words[afterIdx - 1].text.last ?? " ")
 
-                    if boundaryBefore, Self.startsAgain(clause, repl) {
+                    // "Order the blue lamp, actually no, order it in black": without the first half nobody would know what "it" is.
+                    let points = repl.count > 1 && ["it", "them", "him", "her"].contains(Self.bare(repl[1])) && !clause.dropFirst().prefix(1).contains { Self.bare($0) == Self.bare(repl[1]) }
+                    if boundaryBefore, !points, Self.startsAgain(clause, repl) {
                         // Full clause restart: "Meet at 3, wait no, meet at 4." / "Send it to Bob, actually no, send it to Alice."
                         out.removeSubrange(clauseStart..<out.count)
                         raise = true
                         i = afterIdx
                         continue scan
                     }
-                    // Short tail replacement: "Call me on Monday. Wait no. Tuesday." / "Book two tickets, oops no, three tickets."
-                    guard replCount < clauseLen || (replCount == 1 && clauseLen > 1), let dropN = Self.replaces(clause, repl),
-                          (boundaryBefore && punctAfterCue) || orRather || Self.kind(repl[0]) != nil else { continue }
-                    out.removeLast(dropN)
-                    // A pause before the replacement gave it a capital that doesn't belong in the middle of a sentence.
-                    let midSentence = !out.isEmpty && !(out.last?.text.last.map { ".?!".contains($0) } ?? false)
-                    var w = words[afterIdx]
-                    if midSentence, let f = w.text.first, f.isUppercase, EnglishWords.containsExactLowercase(replFirstBare), replFirstBare != "i", !Self.isName(w.text) {
-                        w.text = f.lowercased() + w.text.dropFirst()
-                    } else if !midSentence { w.text = Self.capitalised(w.text) }
-                    out.append(w)
-                    i = afterIdx + 1; raise = false
-                    continue scan
-                }
-                for phrase in prevIsQuestion ? [] : Self.softCorrections where matchesPhrase(phrase, at: i) && apart(i, gap: 0.25) {
-                    let next = i + phrase.count
-                    guard next < words.count, !clause.contains(where: { ["not", "never"].contains(Self.bare($0)) || Self.bare($0).hasSuffix("n't") || Self.bare($0).hasSuffix("n’t") }) else { break }
-                    let repl = words[next..<(next + nextChunkCount(from: next, stopAtComma: true))].map(\.text)
-                    let plans = repl.allSatisfy { Self.kind($0) != nil }, names = repl.allSatisfy(Self.isName)
-                    guard (1...3).contains(repl.count), plans || names && phrase != ["actually"] && phrase != ["sorry"], clause.count > 1, let dropN = Self.replaces(clause, repl) else { break }
-                    out.removeLast(dropN)
-                    out.append(contentsOf: words[next..<(next + repl.count)])
-                    i = next + repl.count
-                    continue scan
                 }
                 // Anything else ("Sorry, no, I can't make it.") stays as it was said.
             }
@@ -395,25 +588,202 @@ public final class Polish {
 
     // MARK: Fillers
 
+    /// "ummm", "uhhhh", "errr", "hmmm": the same sounds, only longer.
+    private func isFiller(_ b: String) -> Bool {
+        if fillers.contains(b) { return true }
+        guard english, !fillers.isEmpty, b.count > 1, b != cue.first, let f = b.first, "uehm".contains(f) else { return false }
+        return ["er", "erm", "uhum"].contains(b) || b.count > 3 && (b.dropFirst().allSatisfy { $0 == "m" } && "uehm".contains(f) || b.dropFirst().allSatisfy { $0 == "h" } && f == "u" || b.hasPrefix("er") && b.dropFirst().allSatisfy { $0 == "r" })
+    }
+    /// "you know," with a pause on both sides, and nothing more to it.
+    private func knows(_ words: [Word], _ i: Int) -> Bool {
+        guard smartEdits, i + 2 < words.count, Self.bare(words[i].text) == "you", words[i].text.last?.isLetter == true, Self.bare(words[i + 1].text) == "know", words[i + 1].text.last == "," else { return false }
+        return i == 0 || ".?!".contains(words[i - 1].text.last ?? " ") ? ["i", "we", "he", "she", "they", "it", "the", "it's", "it’s", "i'm", "i’m", "we're", "we’re", "there's", "there’s"].contains(Self.bare(words[i + 2].text)) : words[i - 1].text.last == ","
+    }
     private func dropFillers(_ words: [Word]) -> [Word] {
-        guard !fillers.isEmpty else { return words }
-        var out: [Word] = [], raise = false
-        for w in words {
-            guard fillers.contains(Self.bare(w.text)) else {
+        guard !fillers.isEmpty, words.contains(where: { isFiller(Self.bare($0.text)) }) || smartEdits && words.indices.contains(where: { knows(words, $0) }) else { return words }
+        let held = english ? Held.marks(words) : [Bool](repeating: false, count: words.count)
+        var out: [Word] = [], raise = false, skip = 0
+        for (i, w) in words.enumerated() {
+            if skip > 0 { skip -= 1; continue }
+            // "You know, we should just call her", "the thing is, you know, it's expensive"
+            if knows(words, i), !held[i], !held[i + 1] {
+                let starts = out.last.map { ".?!".contains($0.text.last ?? " ") } ?? true
+                if starts { raise = true } else if words[i + 1].text.last != ",", let m = words[i + 1].text.last, ".?!".contains(m) { out[out.count - 1].text.removeLast(); out[out.count - 1].text.append(m) }
+                else if !starts, out.last?.text.last == ",", !keepsPause(out, words, i + 2) { out[out.count - 1].text.removeLast() }
+                skip = 1; continue
+            }
+            guard isFiller(Self.bare(w.text)), !held[i] else {
                 var w = w
                 if raise { w.text = Self.capitalised(w.text); raise = false }
                 out.append(w); continue
             }
+            // "eleven, uh, eleven euros"
+            if smartEdits, english, let l = out.last, i + 1 < words.count, Self.bare(l.text) == Self.bare(words[i + 1].text), !".?!".contains(l.text.last ?? " "), !".?!".contains(w.text.last ?? " ") || w.text.hasSuffix(".."), !held[i + 1], !held[i - 1], l.text.count > 1 || ["i", "a"].contains(Self.bare(l.text)), !["very", "really", "so", "no", "yes"].contains(Self.bare(l.text)) {
+                raise = raise || l.text.first?.isUppercase == true && out.dropLast().last.map { ".?!".contains($0.text.last ?? " ") } ?? true
+                out.removeLast(); continue
+            }
+            // "three hundred um four hundred" are two numbers, not one.
+            if smartEdits, english, let l = out.last, Repair.large.contains(Self.bare(l.text)), l.text.last?.isLetter == true, let k = words[(i + 1)...].firstIndex(where: { !Self.isNumber(Self.bare($0.text)) }) ?? (i + 1 < words.count ? words.count : nil), words[(i + 1)..<k].contains(where: { Repair.large.contains(Self.bare($0.text)) }), Self.bare(words[k - 1].text) == Self.bare(l.text) || out.count > 1 && Self.bare(out[out.count - 2].text) == Self.bare(words[i + 1].text) { out[out.count - 1].text += ","; continue }
             let startsSentence = out.last.map { ".?!".contains($0.text.last ?? " ") } ?? true
             if startsSentence { raise = raise || w.text.first?.isUppercase == true; continue }
-            if let mark = w.text.last, ".?!".contains(mark) {       // "I think so um." keeps its full stop
+            if w.text.hasSuffix("..") || w.text.hasSuffix("…") {      // "Well, uh... we tried."
+                if out.last?.text.last?.isLetter == true, !Self.isFunctionWord(Self.bare(out[out.count - 1].text)), !["what", "who", "how", "why", "when", "where", "which"].contains(Self.bare(out[out.count - 1].text)) { out[out.count - 1].text += "," }
+                else if out.last?.text.last == ",", !keepsPause(out, words, i + 1) { out[out.count - 1].text.removeLast() }
+            } else if let mark = w.text.last, ".?!".contains(mark) {       // "I think so um." keeps its full stop
                 if let l = out.last?.text.last, ",;:".contains(l) { out[out.count - 1].text.removeLast() }
                 out[out.count - 1].text.append(mark)
-            } else if w.text.last == ",", out.last?.text.last == "," {   // "I, um, think"
-                out[out.count - 1].text.removeLast()
-            }
+            } else if w.text.last == ",", out.last?.text.last == ",", !keepsPause(out, words, i + 1) { out[out.count - 1].text.removeLast() }
         }
         return out
+    }
+    /// "Apples, um, bananas" and "If you're around, uh, call me" keep one of the two commas; "I, um, think" and "the report, uh, is ready" keep none.
+    private static func mark(_ w: Word) -> Bool { w.text.last.map { ",.?!;".contains($0) } ?? false }
+    /// "Click save, uh, close the window, and restart", "opens the file, uh, reads every line, and closes it", "She sings, um, dances, and plays the drums."
+    private func goesOn(_ line: [String], _ last: String, _ words: [Word], _ n: Int) -> Bool {
+        guard n + 1 < words.count, !Self.isFunctionWord(last), !Tidy.helpers.contains(last) else { return false }
+        let next = Self.bare(words[n].text), after = Self.bare(words[n + 1].text)
+        let does = { (w: String) in w.count > 3 && w.hasSuffix("s") && !w.hasSuffix("ss") && Kinds.isDoing(String(w.dropLast())) || w.count > 4 && w.hasSuffix("es") && Kinds.isDoing(String(w.dropLast(2))) }
+        let did = { (w: String) in w.count > 4 && w.hasSuffix("ed") || Tidy.pasts.contains(w) }
+        let and = (n + 1..<max(n + 1, min(words.count - 1, n + 14))).first { Self.bare(words[$0].text) == "and" && Self.mark(words[$0 - 1]) }.map { Self.bare(words[$0 + 1].text) }
+        let start = line.first { !["please", "then", "first", "and", "now", "just", "to"].contains($0) } ?? ""
+        if Lists.isChore(start), line.count > 1, line.last != start, Lists.isChore(next), ["the", "a", "an", "my", "your", "our", "it", "them", "all", "every", "this", "that"].contains(after) { return true }
+        guard let and else { return false }
+        if does(next), does(and), line.dropFirst().contains(where: does) { return true }
+        return did(next) && did(and) && line.dropFirst().contains(where: did)
+    }
+    /// After these the next clause still belongs to the one before: "I was hoping, um, we could".
+    private static let trailing: Set<String> = ["said", "thought", "knew", "heard", "hoped", "guessed", "felt", "wished", "told", "believed", "meant", "say", "think", "know", "hope", "guess", "feel", "wish", "believe", "mean", "wanted", "asked", "asking", "hoping", "thinking", "saying", "wondering", "guessing", "wishing", "feeling", "telling", "sure", "glad", "afraid", "sorry", "happy", "worried", "certain", "aware", "sad", "surprised", "scared", "way", "time", "reason", "thing", "things", "everything", "day", "place", "person", "one", "ones", "moment", "minute", "see", "saw", "seen", "suggest", "suggested", "reckon", "remember", "forgot", "noticed", "mentioned", "decided", "promised", "agreed"]
+    private func keepsPause(_ out: [Word], _ words: [Word], _ n: Int) -> Bool {
+        guard let l = out.last, n < words.count else { return false }
+        let next = Self.bare(words[n].text), last = Self.bare(l.text)
+        // "It looks like, um, rain", "stuff like, um, passwords"
+        if last == "like", out.count > 1, out[out.count - 2].text.last?.isLetter == true, ["look", "looks", "looked", "feel", "feels", "felt", "sound", "sounds", "sounded", "taste", "tastes", "smell", "smells", "seem", "seems", "stuff", "things", "something", "someone", "anything", "people", "places"].contains(Self.bare(out[out.count - 2].text)) { return false }
+        let after = n + 1 < words.count ? Self.bare(words[n + 1].text) : ""
+        if next == "so", last.contains("'") || last.contains("’"), Self.subjectPronouns.contains(String(last.prefix { $0 != "'" && $0 != "’" })) { return false }
+        if ["maybe", "perhaps", "but", "because", "so", "although", "which", "not"].contains(next) { return last != "rather" && (!Self.isFunctionWord(last) || next == "but" || last == "no") }
+        if english {
+            let since = (0..<(out.count - 1)).last { ",.?!;:…".contains(out[$0].text.last ?? " ") }.map { $0 + 1 } ?? 0, line = out[since...].map { Self.bare($0.text).replacingOccurrences(of: "’", with: "'") }
+            let someone = Self.subjectPronouns.contains(String(next.prefix { $0 != "'" && $0 != "’" })), quote = "\"“'‘".contains(words[n].text.first ?? " ")
+            // "the ladder until, um, I don't know, until May", "a coupon code and then, um, changes the quantity"
+            if ["until", "till", "for", "in", "at", "about"].contains(last), next == "i", ["don't", "don’t"].contains(after) { return true }
+            let full = line.joined(separator: " "), start = since == 0 || ".?!…".contains(out[since - 1].text.last ?? " ")
+            // "First of all, um, thank you", "You know what, um, forget it", "I said not yet, um, there's a difference", "Unless you object, um, I'll book it"
+            if start, ["first of all", "you know what", "last but not least", "by the way", "to be honest", "for the record", "in any case", "between you and me", "for now", "one more thing"].contains(full) || line[0] == "unless" && line.count > 2 && !Self.isFunctionWord(last) && someone { return true }
+            // "Wait, um, is that today?", "No, no, no, um, you're holding it upside down.", "not A, um, the A buzzer is dead"
+            if line == ["wait"], start, someone || ["is", "are", "was", "do", "did", "does", "what", "why", "who", "how", "that's"].contains(next) { return true }
+            if line == ["no"], since > 0, someone, Self.bare(out[since - 1].text) == "no" { return true }
+            if last.count == 1, last != "i", l.text.first?.isUppercase == true, !start || line.count > 1, Swaps.dets.contains(next) { return true }
+            if last == "yet", ["there's", "that's", "it's", "there’s", "that’s", "it’s"].contains(next) { return true }
+            // "Rule three, uh, have fun"
+            if start, line.count == 2, ["rule", "step", "point", "number", "item", "tip", "reason"].contains(line[0]), Self.isNumber(last), !Held.units.contains(next) { return true }
+            // "I never, um, said that", "very, very, uh, important", "we've got, um, no sugar", "I'm, um, so sorry"
+            if ["never", "always", "very", "really", "so", "got", "too"].contains(last), !someone, last != "so" || line.count == 1 && since > 0 { return false }
+            if line.count == 1, line[0].contains("'"), Self.subjectPronouns.contains(String(line[0].prefix { $0 != "'" })), ["so", "very", "not", "just", "really", "too"].contains(next) { return false }
+            // "no speeches, no, um, fuss"
+            if line == ["no"], !start, !Self.isFunctionWord(next), let p = (0..<(since - 1)).last(where: { ",.?!;:…".contains(out[$0].text.last ?? " ") }).map({ $0 + 1 }) ?? (since > 1 ? 0 : nil), Self.bare(out[p].text) == "no" || out[p..<since].contains(where: { Self.bare($0.text) == "no" }), since - p < 7 { return false }
+            // "a long, long, um, story"
+            if line.count == 1, since > 0, Self.bare(out[since - 1].text) == last, !Self.isFunctionWord(last), Kinds.isThing(next), !Kinds.isThing(last) { return false }
+            // "a 50 50, um, chance", "13, um, amp fuses"
+            if Self.isNumber(last), !Self.isFunctionWord(next), !Self.isNumber(next), next.count > 2, Kinds.isThing(next), !Kinds.isDoing(next), out.count < 2 || Self.isNumber(Self.bare(out[out.count - 2].text)) || Kinds.isThing(after) { return false }
+            // "Marie, uh, feeds the cat", "email, uh, Nadia"
+            if line.count == 1, !start, l.text.first?.isUppercase == true, !Self.isFunctionWord(last), next.count > 3, next.hasSuffix("s"), !next.hasSuffix("ss"), Kinds.isDoing(String(next.dropLast())), Swaps.dets.contains(after) || Tidy.places.contains(after) { return false }
+            if line.count == 1, ["email", "call", "text", "message", "phone", "ring", "ask", "tell", "invite", "remind", "thank", "pay", "visit"].contains(last), words[n].text.first?.isUppercase == true, Self.isNameLike(words[n].text) { return false }
+            if last == "then", line.suffix(2).first == "and", Kinds.isDoing(next) || next.hasSuffix("s") { return false }
+            if goesOn(line, last, words, n) { return true }
+            // "I'll, um, think about it", "by card, or, uh, is it cash?", "The dogs, uh, bark at night."
+            if ["or", "and"].contains(last), out.count > 1 { return false }
+            if line.count == 1, line[0].contains("'"), Self.subjectPronouns.contains(String(line[0].prefix { $0 != "'" })), !someone, !Self.isFunctionWord(next) || Tidy.helpers.contains(next) { return false }
+            if (2...3).contains(line.count), Swaps.dets.contains(line[0]), last.hasSuffix("s"), !last.hasSuffix("ss"), Kinds.isThing(last), Kinds.isDoing(next), !next.hasSuffix("s"), !Self.mark(words[n]), Tidy.places.contains(after) || Swaps.dets.contains(after) || after == "to" { return false }
+            // "The shop was shut, um, we went home."
+            if someone, line.count > 2, !Self.isFunctionWord(last), !last.hasSuffix("ly"), !Self.trailing.contains(last), !["what", "how", "why", "if", "when", "where"].contains(line[0]), line.dropFirst().contains(where: { Tidy.helpers.contains($0) || Tidy.pasts.contains($0) || ["is", "are", "was", "were", "am", "has", "have"].contains($0) || $0.count > 4 && $0.hasSuffix("ed") }) || line[0].contains("'") && Self.subjectPronouns.contains(String(line[0].prefix { $0 != "'" })) { return true }
+            // "Hey Sam, um, are we still on?"
+            if start, line.count == 2, ["hey", "hi", "hello", "dear", "okay", "ok", "thanks", "morning"].contains(line[0]), Self.isNameLike(l.text), !["and", "or", "from"].contains(next) { return true }
+            // "I was thinking that, uh, we could go", "Let me think, um, okay so we go"
+            if last == "that", someone, out.count > 1, Self.trailing.contains(Self.bare(out[out.count - 2].text)) { return false }
+            if ["okay", "ok", "alright", "right"].contains(next), ["so", "then", "let's", "we"].contains(after), !Self.isFunctionWord(last), line.count > 1 { return true }
+            // "Wait until, uh, the courier comes", "I'd rather, um, not say", "Some 150, um, people", "takes 10, um, working days", "open, um, at night"
+            if ["until", "till", "rather", "than", "quite", "fairly", "pretty"].contains(last) { return false }
+            if out.count > 1, Self.isNumber(last) || last.allSatisfy(\.isNumber), next == "people" || Held.units.contains(after) && ["working", "business", "more", "full", "whole", "extra"].contains(next) { return false }
+            if next == "at", ["night", "noon", "midnight", "home", "work", "least"].contains(after) { return false }
+            // "He said, um, \"No.\"", "the king said, um, bring me the cook"
+            if ["said", "say", "says", "were", "was", "read", "asked", "replied"].contains(last), quote || last == "said" && Lists.isChore(next) && ["me", "him", "her", "us", "it", "them"].contains(after) { return true }
+            // "Yes, um, that works", "No thank you, uh, I've had plenty", "Whatever you do, um, don't sign"
+            if line.count == 1, ["yes", "yeah", "no", "okay"].contains(last) { return true }
+            if line.suffix(2) == ["thank", "you"] || line.starts(with: ["no", "matter"]) && line.count > 3 || line == ["whatever", "you", "do"] || next == "otherwise" || next == "no" && words[n].text.last == "." { return true }
+            if line.count > 2, line[line.count - 3] == "if", line[line.count - 2] == "you", ["want", "like"].contains(last), someone || Lists.isChore(next) { return true }
+            if ["yet", "now", "today"].contains(last), next == "don't" || next == "don’t" { return true }
+            if line.count > 2, someone, ["it", "him", "them", "her", "you"].contains(last), after == "said" || line[0] == next && line.count == 3 { return true }
+            // "profit is down, um, morale is somewhere in between"
+            if (3...4).contains(line.count), ["is", "are", "was", "were"].contains(line[line.count - 2]), after == line[line.count - 2] { return true }
+            // "hiring, um, rent, and the party", "I love cooking, um, reading and long walks"
+            if last.count > 4, last.hasSuffix("ing"), next.count > 2, !Self.isFunctionWord(next), after == "and", words[n].text.last == "," || next.hasSuffix("ing") { return true }
+            // "The thing is, um, sorry is not a word they use."
+            if last == "is", ["sorry", "actually", "wait"].contains(next), after == "is" { return true }
+            // "Flat 9, um, 90 Harbour Row"
+            if out.count > 1, Self.isNumber(last) || last.allSatisfy(\.isNumber), Stays.twoNumbers([Self.bare(out[out.count - 2].text), last] + words[n...].prefix(4).map { Self.bare($0.text) }, 1, 2, pause: { k in k < 2 || n + k - 2 >= words.count ? nil : Repair.mark(words[n + k - 2]) }) { return true }
+            // "I have a question, uh, is the office open?", "I need a favour, um, could you water my plants?"
+            if Tidy.helpers.contains(next), ["you", "we", "i", "he", "she", "they", "it", "the", "my", "anyone", "anybody", "someone", "there", "this", "that", "your"].contains(after), let z = words[n...].first(where: { ".?!".contains($0.text.last ?? " ") }), z.text.last == "?", out.count > 2, !Self.isFunctionWord(last) || out.count > 3 { return true }
+            // "He knocked, um, waited, and left.", "I signed it, uh, dated it, and sent it back."
+            let done = { (w: String) in w.count > 4 && w.hasSuffix("ed") || Tidy.pasts.contains(w) }
+            if done(next), Self.mark(words[n]) || n + 1 < words.count && Self.mark(words[n + 1]) && ["it", "them", "him", "her"].contains(after), let k = (n + 1..<min(words.count - 1, n + 4)).first(where: { Self.bare(words[$0].text) == "and" }), done(Self.bare(words[k + 1].text)), done(last) || out.count > 1 && done(Self.bare(out[out.count - 2].text)) { return true }
+            // "Pack, um, sunscreen, a hat, and water.", "Thanks, um, so much."
+            if out.count == 1, ["pack", "bring", "buy", "get", "add", "grab", "order", "call", "send"].contains(last), !Tidy.helpers.contains(next), !Self.subjectPronouns.contains(next), !Lists.isChore(next) { return false }
+            if last == "thanks", next == "so" || next == "a", ["much", "lot"].contains(after) || after == "lot" { return false }
+            let s = (0..<(out.count - 1)).last { ",.?!;:…".contains(out[$0].text.last ?? " ") }.map { $0 + 1 } ?? 0, said = out[s...].map { Self.bare($0.text) }
+            if last == "because" || last == "sure" && next == "that" { return false }
+            // "page, um, fifty", "a long, um, sandwich"
+            if ["page", "level", "number", "room", "gate", "exit", "extension", "chapter", "option", "floor", "platform", "step", "version"].contains(last), Self.isNumber(next) || words[n].text.first?.isNumber == true || next.count == 1 && next != "i" && next != "a" { return false }
+            if last == "not", next == "under", after == "any" { return true }
+            if said.count > 1, ["a", "an"].contains(said[said.count - 2]), !Kinds.isThing(last), !Kinds.isDoing(last), EnglishWords.contains(last), Kinds.isThing(next), !Self.isFunctionWord(next) { return false }
+            // Two short sentences: "I knocked, um, nobody answered", "He left, uh, she stayed", "Come in, um, sit down", "First we eat, um, then we talk"
+            let telling: Set<String> = ["said", "thought", "knew", "heard", "hoped", "guessed", "felt", "wished", "told", "believed", "meant", "say", "think", "know", "hope", "guess", "feel", "wish", "believe", "mean", "wanted", "asked"]
+            let who = Self.subjectPronouns.contains(said[0]), person = Self.subjectPronouns.contains(String(next.prefix { $0 != "'" && $0 != "’" }))
+            if who, said.count == 2, last == "asked", person, done(after) { return true }
+            if ["nobody", "everybody", "everyone", "somebody", "someone", "no"].contains(next), who, done(last), !telling.contains(last), last != "had", next != "no" || !Self.isFunctionWord(after) { if said.count == 2 { return true } }
+            if ["nobody", "everybody", "everyone", "somebody", "someone"].contains(next), said.count > 1, !Self.isFunctionWord(last) || last == "out", !telling.contains(last), done(after) || after.count > 3 && after.hasSuffix("s") || Tidy.helpers.contains(after) { return true }
+            if said.count == 2, Lists.isChore(said[0]) || said[0] == "sit", ["in", "up", "out", "down", "back"].contains(last), person { return true }
+            if said == ["i'm", "done"] || said == ["we're", "done"], Lists.isChore(next) || person { return true }
+            if ["sorry", "no"].contains(next), Stays.replying.contains(last), !telling.contains(last) || last == "say" { return true }
+            if who, said.count == 2, !Self.isFunctionWord(last), !Tidy.helpers.contains(last), !telling.contains(last), person { return true }
+            if said == ["don't", "worry"] || said == ["don’t", "worry"] { return true }
+            if said.count == 2, Lists.isChore(said[0]) || ["come", "lock"].contains(said[0]), ["in", "up", "out", "down", "over", "back"].contains(last), Lists.isChore(next) || ["sit", "go"].contains(next) { return true }
+            if who, said.count == 3, last == "it", Lists.isChore(next), ["it", "that", "them"].contains(after) { return true }
+            if next == "then", said.count > 2, said[0] == "first", !Self.isFunctionWord(last) { return true }
+            if ["landed", "arrived"].contains(last), who, next.hasSuffix("ing") { return true }
+            if Lists.isChore(last), Lists.isChore(next), Self.mark(words[n]), after == "and", n + 2 < words.count, Lists.isChore(Self.bare(words[n + 2].text)) || Kinds.isDoing(Self.bare(words[n + 2].text)) { return true }
+            // "It's done, uh, finally done.", "Three for me, um, four for you."
+            if after == last, next.hasSuffix("ly") { return true }
+            if !Self.isFunctionWord(after), !after.isEmpty, out.count > 3, !Self.isNumber(after), out.suffix(5).contains(where: { Self.bare($0.text) == after }), out.suffix(5).contains(where: { Self.bare($0.text) == "no" }) { return true }
+            // "I have a question, um, about the invoice.", "I need a favour, uh, from you.", "There are three, um, chairs."
+            if next == "about" || next == "from" && ["you", "me", "him", "her", "us", "them"].contains(after), ["question", "favour", "favor", "email", "message", "call", "idea", "present", "gift", "letter", "text", "complaint", "note", "reminder"].contains(last) { return false }
+            if Self.isNumber(last), next.count > 3, next.hasSuffix("s"), !next.hasSuffix("ss"), Kinds.isThing(next), !Kinds.isDoing(next), out.count > 1, ["are", "were", "need", "have", "had", "want", "got", "buy", "order", "bring", "get"].contains(Self.bare(out[out.count - 2].text)) { return false }
+            if Self.isNumber(next), last != "not", out.count > 2, Self.isNumber(Self.bare(out[out.count - 3].text)), after == Self.bare(out[out.count - 2].text) { return true }
+            // "It's, um, just slow", "or at least, uh, written permission", "a balance of 4,310, um, pounds", "a function, um, that reverses"
+            if ["it's", "that's", "he's", "she's", "they're", "we're", "i'm", "you're", "there's"].contains(last.replacingOccurrences(of: "’", with: "'")) || last == "least" && out.count > 1 && Self.bare(out[out.count - 2].text) == "at" { return false }
+            if last.last?.isNumber == true || Self.isNumber(last), Held.units.contains(next) || next == "only" { return false }
+            if next == "that", !Tidy.helpers.contains(after), !after.hasPrefix("was"), after != "one", words[n].text.last == "t", Kinds.isDoing(after.hasSuffix("s") ? String(after.dropLast()) : after) || Self.subjectPronouns.contains(after) { return false }
+            // "She likes tea, he likes coffee, I like, um, water."
+            if last == "like", out.count > 1, Self.subjectPronouns.contains(Self.bare(out[out.count - 2].text)) { return false }
+        }
+        let s = (0..<(out.count - 1)).last { ",.?!;:…".contains(out[$0].text.last ?? " ") }.map { $0 + 1 } ?? 0, part = out[s...].map { Self.bare($0.text) }
+        let first = s == 0 || ".?!…".contains(out[s - 1].text.last ?? " ")
+        guard english, !["just", "only", "still"].contains(last), !(next == "at" && n + 1 < words.count && Self.bare(words[n + 1].text) == "all") else { return false }
+        let when: Set<String> = ["if", "when", "once", "after", "before", "until", "while", "since", "because", "as", "for", "in", "on", "at"]
+        // "The claimant, um, seeks damages", "The client, you know, wants it by June"
+        if english, part.count > 1, !Self.isFunctionWord(last), Repair.small.contains(part[part.count - 2]) || part.count == 3 && Repair.small.contains(part[0]), next.count > 3, next.hasSuffix("s"), !next.hasSuffix("ss"), words[n].text.last == "s", n + 1 < words.count, Kinds.isDoing(String(next.dropLast())), !["and", "or"].contains(after),
+           !part.dropLast(2).contains(where: { Tidy.helpers.contains($0) || Tidy.pasts.contains($0) }) { return false }
+        if first, part.count == 1 { return ["also", "however", "yes", "yeah", "no", "sorry", "thanks", "okay", "ok", "hi", "hey", "hello", "well", "then", "anyway", "finally", "maybe", "today", "tomorrow", "yesterday", "tonight"].contains(last) || !Self.isFunctionWord(last) && !Tidy.helpers.contains(next) }
+        if first, part.count > 1, when.contains(part[0]), !["the", "a", "an", "my", "our", "your", "and", "or", "to", "of", "with", "is", "are", "was"].contains(last) { return !Tidy.helpers.contains(next) }
+        if ["is", "was"].contains(last), Self.subjectPronouns.contains(next) || next.contains("'") || next.contains("’") { return true }
+        // "I called him, um, he didn't answer", "I finished it, um, you can have it back"
+        if ["it", "him", "them", "her", "me", "us", "that", "this", "there", "here"].contains(last), part.count > 2, !part.contains(where: { ["told", "tell", "tells", "asked", "promised", "said", "say", "think", "thought", "hope", "guess", "bet", "mean", "sure", "way", "time", "what", "how"].contains($0) }), Self.subjectPronouns.contains(String(next.prefix { $0 != "'" && $0 != "’" })) { return true }
+        // "Lock the door behind it, uh, turn off the lights"
+        if first, ["it", "him", "them", "her", "me", "us"].contains(last), part.count > 2, Lists.isChore(part[0]), Lists.isChore(next) { return true }
+        if Self.isFunctionWord(last) || Tidy.helpers.contains(next) || ["of", "to", "with"].contains(next) { return false }
+        if last.hasSuffix("ly"), Self.subjectPronouns.contains(next), !first || part.count > 2 { return true }
+        // "I really want, um, a pizza": what comes next belongs to what was said last.
+        let k = Kinds.of(out.suffix(12).map(\.text)).last
+        return !(k == .verb || last.hasSuffix("ly")) || part.contains(next) || !first && s > 0 && part.count == 1
     }
 
     // MARK: Voice snippets
@@ -588,7 +958,11 @@ public final class Polish {
     static func isFunctionWord(_ s: String) -> Bool { noJoinFunctionWords.contains(bare(s)) }
     static func bare(_ s: String) -> String { s.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.symbols)) }
     static func key(_ s: String) -> String { String(String.UnicodeScalarView(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })) }
-    static func capitalised(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
+    /// "main.py" keeps its small letter.
+    static func capitalised(_ s: String) -> String {
+        if let dot = s.prefix(while: { !$0.isWhitespace }).firstIndex(of: "."), dot > s.startIndex, Codes.files.contains(s[s.index(after: dot)...].prefix { $0.isLetter || $0.isNumber }.lowercased()), s[..<dot].allSatisfy({ $0.isLowercase || $0.isNumber || "_-".contains($0) }) { return s }
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
 
     /// How a term sounds when it is read out: "webvue.com" → "webvue dot com", "T3 Code" → "T three Code".
     static func spokenForms(_ all: [String]) -> [String] {
@@ -638,6 +1012,7 @@ public final class Polish {
         return out
     }
     static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        if a.isEmpty || b.isEmpty { return max(a.count, b.count) }      // a lone smiley has no letters
         var row = Array(0...b.count)
         for i in 1...a.count {
             var prev = row[0]; row[0] = i
@@ -647,9 +1022,19 @@ public final class Polish {
     }
 }
 
-/// Is this an ordinary English word? Looks it up in the Mac's own word list, which stays on disk.
+/// Is this an ordinary English word? Looks it up in a list that stays on disk.
 public enum EnglishWords {
-    private static let file = try? Data(contentsOf: URL(fileURLWithPath: "/usr/share/dict/words"), options: .alwaysMapped)
+    /// iOS has no such list, so the keyboard brings the Mac's along (`ios/project.yml`).
+    private static let file: Data? = {
+        #if os(macOS)
+        let u: URL? = URL(fileURLWithPath: "/usr/share/dict/words")
+        #else
+        let u = Bundle.main.url(forResource: "words", withExtension: nil)
+        #endif
+        return u.flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) }
+    }()
+    /// Without the list the English clean-up would hardly do anything.
+    public static var isThere: Bool { file != nil && contains("cloud") }
     private static let extra: Set<String> = [
         "app", "apps", "online", "internet", "website", "email", "emails", "video", "videos", "okay", "ok", "laptop", "blog", "podcast",
         "standup", "standups", "roadmap", "changelog", "onboarding", "workflow", "workflows", "dashboard", "dashboards",

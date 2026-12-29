@@ -207,7 +207,7 @@ public final class VoiceFilter: @unchecked Sendable {
         /// The owner's voice, for the text model. It is a little behind the recording.
         public let clean = SoundBuffer()
         private let own: VoiceFilter, sound: SoundBuffer, state = NSCondition()
-        private var steps: [Float] = [], measured = 0
+        private var steps: [Float] = [], measured = 0, looked = 0
         private var _loud = false, told = false, waiting = 0, asked = 0, done = 0, lastly = 0.0, useless = false
         private var stream: Isolator.Stream?, blend = Blend(), taken = 0                    // only on the thread
         private var _share: Float = 0, _spoken = 0.0
@@ -217,10 +217,13 @@ public final class VoiceFilter: @unchecked Sendable {
         public var isOn: Bool { state.withLock { _loud && !useless } }
         /// Milliseconds the end took.
         var took: Double { state.withLock { lastly } }
-        private func measure(_ end: Int) {
+        private func measure(_ end: Int, last: Bool = false) {
             let n = (end - measured) / 320
             guard n > 0 else { return }
             steps += Loudness.steps(sound.copy(measured, measured + n * 320, whole: true)); measured += n * 320
+            // In a long recording a few steps more change nothing, and sorting an hour of them takes a while.
+            guard last || steps.count - looked > steps.count / 100 else { return }
+            looked = steps.count
             if let r = VoiceFilter.room(steps) { _loud = _loud ? r > VoiceFilter.quietAgain : r > VoiceFilter.loud }
         }
         /// Goes on filtering while the recording runs.
@@ -235,7 +238,7 @@ public final class VoiceFilter: @unchecked Sendable {
         func finish(to end: Int, within seconds: Double = 2.5, aborted: () -> Bool = { false }) -> Bool {
             state.lock(); defer { state.unlock() }
             guard !useless else { return false }
-            measure(end)
+            measure(end, last: true)
             guard _loud else {
                 if !told, asked == 0, steps.count >= 25 { told = true; own.thread.run { [self] in own.wasQuiet() } }
                 return false

@@ -1,0 +1,18 @@
+# Two empty apps with the identifiers of the real app and its keyboard. Building them takes seconds and makes Xcode fetch new profiles.
+name: Renewal
+options: { deploymentTarget: { iOS: "26.0" } }
+settings:
+  base: { CODE_SIGN_STYLE: Automatic, DEVELOPMENT_TEAM: $(WHISPER_ULTRA_TEAM), GENERATE_INFOPLIST_FILE: YES, TARGETED_DEVICE_FAMILY: "1" }
+targets:
+  App:
+    type: application
+    platform: iOS
+    sources: [main.c]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: io.github.shredcrypt.whisper-ultra.phone, CODE_SIGN_ENTITLEMENTS: ../App/App.entitlements } }
+  Keyboard:
+    type: application
+    platform: iOS
+    sources: [main.c]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: io.github.shredcrypt.whisper-ultra.phone.keyboard, CODE_SIGN_ENTITLEMENTS: ../Keyboard/Keyboard.entitlements } }
+schemes:
+  Renewal: { build: { targets: { App: all, Keyboard: all } } }

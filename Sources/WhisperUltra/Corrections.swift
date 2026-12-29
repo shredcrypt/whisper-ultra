@@ -225,7 +225,7 @@ extension AppState {
         if recordings { drafts = [:] } else { commitDrafts() }
         stopPlaying(); fixed = [:]; leftOut = nil
         history = []; History.save([])
-        if recordings { voices.deleteAll(); countVoices() }
+        if recordings { voices.deleteAll(); countVoices(); DispatchQueue.global(qos: .utility).async { for o in Self.sounds.all() { Self.sounds.delete(o) } } }
         onChange?()
     }
 }

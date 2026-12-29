@@ -4,7 +4,7 @@ import Foundation
 public enum Log {
     /// The checks (WHISPER_ULTRA_HOME) write into their own folder, so this log only tells about real use.
     public static let url = ProcessInfo.processInfo.environment["WHISPER_ULTRA_HOME"].map { URL(fileURLWithPath: $0).appendingPathComponent("whisper-ultra.log") }
-        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Whisper Ultra/whisper-ultra.log")
+        ?? Places.home.appendingPathComponent("Library/Logs/Whisper Ultra/whisper-ultra.log")
     private static let queue = DispatchQueue(label: "whisper-ultra.log", qos: .utility)
     private static let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"; return f }()
 

@@ -24,9 +24,20 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## Words
+
+The list of English words is `/usr/share/dict/web2` of macOS (Webster's Second International of 1934, copyright lapsed). The Mac app reads it there; the iPhone keyboard gets a copy when it is built.
+
 ## Models
 
-Not part of this repository. The app downloads the speech model you choose, and the two small models that tell voices apart, from Hugging Face. The one for loud places comes from this repository's releases.
+**Tidy** (`Resources/Tidy.model`), the small model that marks repeats, restarts and lists. It is part of this repository and of the apps. Made from ELECTRA-small (https://huggingface.co/google/electra-small-discriminator, Google, Apache License 2.0, the same text as in `Vendor/FluidAudio/LICENSE`): trained further to mark words, numbers stored in 8 bits. Learned from, all changed (slips and lists put in, words marked):
+
+- AMI Meeting Corpus, University of Edinburgh and the AMI consortium, https://groups.inf.ed.ac.uk/ami/corpus/, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- Disfl-QA, Google Research, https://github.com/google-research-datasets/Disfl-QA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- SODA, Allen Institute for AI, https://huggingface.co/datasets/allenai/soda, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- OpenAssistant Conversations (OASST1), OpenAssistant contributors, https://huggingface.co/datasets/OpenAssistant/oasst1, Apache License 2.0
+
+The other models are not part of this repository. The app downloads the speech model you choose, and the two small models that tell voices apart, from Hugging Face. The one for loud places comes from this repository's releases.
 
 | Model | Made by | Core ML version | Licence |
 |---|---|---|---|

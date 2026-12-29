@@ -83,6 +83,13 @@ public enum TraditionalChinese {
         "Was it you? Choose “That was me” in the Whisper Ultra menu.": "是你嗎？請在 Whisper Ultra 選單選「剛才是我」。",
         "There was no text box to type in. Your words are copied: press ⌘V where you want them.": "找不到可以打字的地方。你的文字已經拷貝，在想要的地方按 ⌘V 就行。",
         "There was no text box to type in. You can copy your words from the Whisper Ultra menu.": "找不到可以打字的地方。你可以從 Whisper Ultra 選單拷貝你的文字。",
+        "You were somewhere else by then, so I didn't type it. Your words are copied: press ⌘V where you want them.": "那時你已經切換到別的地方，所以我沒有打出來。你的文字已經拷貝，在想要的地方按 ⌘V 就行。",
+        "You were somewhere else by then, so I didn't type it. You can copy your words from the Whisper Ultra menu.": "那時你已經切換到別的地方，所以我沒有打出來。你可以從 Whisper Ultra 選單拷貝你的文字。",
+        "You were somewhere else by then, so the recording was not pasted. It is copied: press ⌘V where you want it.": "那時你已經切換到別的地方，所以沒有貼上錄音。錄音已經拷貝，在想要的地方按 ⌘V 就行。",
+        "You were somewhere else by then, so the recording was not pasted. It is in the Recordings folder, which opens now.": "那時你已經切換到別的地方，所以沒有貼上錄音。錄音在 Recordings 檔案夾裡，現在會打開。",
+        "Something you said earlier could only be read now. It's in the Whisper Ultra menu.": "你先前說的一段話現在才能讀出來。文字在 Whisper Ultra 選單裡。",
+        "Your recording is kept. The text will be in the Whisper Ultra menu once it could be read.": "你的錄音已經保留。讀出來之後，文字會在 Whisper Ultra 選單裡。",
+        "The Mac's disk is full, so the history could not be saved. Copy your words from the Whisper Ultra menu before you quit.": "Mac 的磁碟已滿，所以無法儲存記錄。結束前請先從 Whisper Ultra 選單拷貝你的文字。",
         "The recording could not be saved. Check that the Mac has free space.": "無法儲存錄音。請確認 Mac 還有可用空間。",
         "This app did not take the recording. It is copied: press ⌘V where you want it.": "這個 App 不接受錄音檔。錄音已經拷貝，在想要的地方按 ⌘V 就行。",
         "This app did not take the recording. It is in the Recordings folder, which opens now.": "這個 App 不接受錄音檔。錄音在 Recordings 檔案夾裡，現在會打開。",
@@ -100,6 +107,7 @@ public enum TraditionalChinese {
         "Not typed: copied to clipboard": "沒有打出來：已拷貝到剪貼板",
         "Too loud to hear you": "太吵，聽不到你",
         "The microphone was disconnected": "麥克風中斷連線",
+        "{1} s could not be turned into text. Try again": "有 {1} 秒沒能轉成文字，再試一次",
         "Left out {1} s of another voice": "略過了 {1} 秒別人的聲音",
 
         // The microphone
@@ -242,8 +250,8 @@ public enum TraditionalChinese {
         // Settings: recognition
         "Recognition": "辨識",
         "Smart self-corrections & stutters": "口誤與結巴自動修正",
-        "Fixes spoken corrections: “Meet at 3, wait no, 4” becomes “Meet at 4”. “Scratch that” takes back the last sentence. Also removes accidental repeated words.":
-            "修正英文裡說到一半的更正：「Meet at 3, wait no, 4」會變成「Meet at 4」。說「Scratch that」會收回上一句。也會去掉不小心重複的字。",
+        "Fixes spoken corrections: “Meet at 3, wait no, 4” becomes “Meet at 4”. “Scratch that” takes back the last sentence. Also removes repeated words and false starts.":
+            "修正英文裡說到一半的更正：「Meet at 3, wait no, 4」會變成「Meet at 4」。說「Scratch that」會收回上一句。也會去掉重複的字和說錯重來的部分。",
         "Screen context & cursor spacing": "參考螢幕內容與游標位置",
         "Reads words on screen to spell names right, and adjusts spacing and capitals at your cursor.": "讀取螢幕上的字，把名字拼對，並依游標位置調整空格和大小寫。",
         "Learn from your corrections": "從你的修改中學習",
@@ -265,6 +273,11 @@ public enum TraditionalChinese {
         "Writes 25 instead of twenty five. Numbers below ten stay words, times become 6:30.": "英文會寫成 25，而不是 twenty five。十以下的數字維持文字，時間會寫成 6:30。",
         "Automatic lists": "自動列表",
         "“Grocery list, milk, eggs, and bread” becomes a list with bullets. “One, … Two, …” becomes a numbered one.": "英文說「Grocery list, milk, eggs, and bread」會變成項目符號列表。說「One, … Two, …」會變成編號列表。",
+        "Full stops and commas": "句號和逗號",
+        "Without them, “Running late, sorry. See you at 6:30.” is typed as “Running late sorry See you at 6:30”. Question marks stay. Chat apps are Signal, WhatsApp, Telegram, Messages, Discord, LINE, WeChat and Viber.": "不使用時，「我晚一點到，抱歉。六點半見。」會輸入成「我晚一點到 抱歉 六點半見」。問號會保留。聊天 App 是指 Signal、WhatsApp、Telegram、訊息、Discord、LINE、微信和 Viber。",
+        "Everywhere": "到處都用",
+        "Not in chat apps": "聊天 App 裡不用",
+        "Nowhere": "都不用",
         "Space after the text": "文字後面加空格",
         "So the next dictation doesn't stick to this one.": "這樣下一次聽寫就不會和這次黏在一起。",
 
@@ -293,7 +306,9 @@ public enum TraditionalChinese {
         "Auto uses the Mac's AI chip: the fastest, lowest memory (~110 MB), and leaves the rest of the Mac free.": "「自動」使用 Mac 的 AI 晶片：最快、最省記憶體（約 110 MB），也不影響 Mac 做其他事。",
         "GPU": "GPU", "CPU": "CPU",
         "Unload model": "釋放模型",
-        "Cohere 2.0 Nano holds about 110 MB. After a quiet time it is let go. When you press the key it comes back within about a second, while you already talk.": "Cohere 2.0 Nano 約占 110 MB 記憶體。一段時間沒用就會釋放。再按下按鍵時，大約一秒內就會回來，這時你已經可以開始說話。",
+        "Cohere 2.0 Nano holds about 110 MB. Kept ready, the text is there at once every time. Let go after a quiet time, it has to start again when you press the key.": "Cohere 2.0 Nano 約占 110 MB 記憶體。一直保持就緒時，文字每次都會立刻出現。如果一段時間沒用就釋放，再按下按鍵時需要重新啟動。",
+        "Free some disk space": "請釋出一些磁碟空間",
+        "The Mac's disk is nearly full, so the speech model starts slowly and takes about 2 GB of memory instead of 110 MB. With {1} GB free it goes back to normal by itself.": "Mac 的磁碟快滿了，所以語音模型啟動很慢，而且占用約 2 GB 記憶體，而不是 110 MB。只要有 {1} GB 可用空間，就會自動恢復正常。",
         "Never": "永不", "After 5 minutes": "5 分鐘後", "After 15 minutes": "15 分鐘後", "After 1 hour": "1 小時後",
 
         // Settings: the app
@@ -309,6 +324,8 @@ public enum TraditionalChinese {
         "Position": "位置",
         "Bottom": "底部", "Top": "頂端",
         "Open at login": "登入時打開",
+        "Update by itself": "自動更新",
+        "Gets a new version when there is one and starts it while you're away from the Mac. Your words, settings and permissions stay.": "有新版本時會自動下載，並在你沒有使用 Mac 時換成新版。你的字詞、設定和權限都會保留。",
         "Import from Wispr Flow": "從 Wispr Flow 匯入",
         "Pulls any new dictionary words and snippets from Wispr Flow (read-only).": "從 Wispr Flow 帶入新的詞典詞語和片語（只會讀取）。",
         "Import now": "現在匯入",

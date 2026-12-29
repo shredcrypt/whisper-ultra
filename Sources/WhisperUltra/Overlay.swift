@@ -95,11 +95,22 @@ struct LiveWords: View {
     private static let width: CGFloat = 500
     private static let lineGap: CGFloat = 4
 
+    /// The last ones worked out: in a long dictation only the end changes.
+    @MainActor private static var last: (words: [LiveTranscript.Word], lines: [Range<Int>]) = ([], [])
+    @MainActor static func newLines(_ words: [LiveTranscript.Word]) -> [Range<Int>] {
+        var same = 0; let most = min(words.count, last.words.count)
+        while same < most, words[same].text == last.words[same].text { same += 1 }
+        // A line stays when the word that no longer fitted into it is still the same.
+        let whole = Array(last.lines.prefix { $0.upperBound < same })
+        last = (words, whole + lines(words, from: whole.last?.upperBound ?? 0))
+        return last.lines
+    }
     /// Breaks the words into lines by hand: a finished line never jumps, and only the last three are drawn.
-    static func lines(_ words: [LiveTranscript.Word]) -> [Range<Int>] {
-        var out: [Range<Int>] = [], from = 0, w: CGFloat = 0
+    static func lines(_ words: [LiveTranscript.Word], from start: Int = 0) -> [Range<Int>] {
+        var out: [Range<Int>] = [], from = start, w: CGFloat = 0
         let space = (" " as NSString).size(withAttributes: [.font: font]).width
-        for (i, word) in words.enumerated() {
+        for i in start..<max(start, words.count) {
+            let word = words[i]
             let ww = (word.text as NSString).size(withAttributes: [.font: font]).width
             let gap = i > from && !OverlayModel.touch(words[i - 1], word) ? space : 0
             if i > from, w + gap + ww > width { out.append(from..<i); from = i; w = ww } else { w += gap + ww }
@@ -108,7 +119,7 @@ struct LiveWords: View {
         return out
     }
     var body: some View {
-        let all = Self.lines(words), shown = all.suffix(3)
+        let all = Self.newLines(words), shown = all.suffix(3)
         VStack(alignment: .leading, spacing: Self.lineGap) {
             ForEach(Array(shown), id: \.lowerBound) { r in
                 Text(styled(r)).font(Font(Self.font)).lineLimit(1).fixedSize()

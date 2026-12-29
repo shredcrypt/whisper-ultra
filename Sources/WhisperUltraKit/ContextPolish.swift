@@ -110,6 +110,12 @@ public enum ContextPolish {
             let line = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""
             return (line.allSatisfy(\.isWhitespace) ? "" : "\n") + text
         }
+        // Said right after a finished list: a new sentence, not more of its last line.
+        let above = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).suffix(2)
+        if above.count == 2, above.allSatisfy({ Lists.isLine($0) }), before.last?.isWhitespace == false, text.split(separator: " ").count >= 4 {
+            text = "\n\n" + text
+            return trailingSpace && !endsInList ? text + " " : text
+        }
         let trimmedBefore = before.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
 
         // 1. Mid-sentence lowercasing: if cursor is mid-sentence (not after sentence-ending punctuation, prompt, bullet, ellipsis, or newline).

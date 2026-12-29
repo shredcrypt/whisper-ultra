@@ -2,3 +2,5 @@
 *.xcodeproj
 build/
 .DS_Store
+xcuserdata/
+.swiftpm/

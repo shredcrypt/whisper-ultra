@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import WhisperUltraKit
 
 /// Watches one key everywhere on the Mac. Runs on its own thread, so a busy window never delays the key.
@@ -11,9 +12,13 @@ final class Hotkey: @unchecked Sendable {
     private let lock = NSLock()
     private var _key = ShortcutKey.rightOption
     var key: ShortcutKey { get { lock.withLock { _key } } set { lock.withLock { _key = newValue } } }
-    private var tap: CFMachPort?
+    private var _tap: CFMachPort?, loop: CFRunLoop?
+    private var tap: CFMachPort? { get { lock.withLock { _tap } } set { lock.withLock { _tap = newValue } } }
     private var down = false, downAt = 0.0, escapeDown = false
     private(set) var isRunning = false
+    private let forget = Atomic<Bool>(false)
+    /// The screen was locked or the Mac goes to sleep: nobody will see the key come up. Without this it would count as held, and the next press as nothing.
+    func letGo() { forget.store(true, ordering: .relaxed) }
 
     /// False when macOS has not allowed it yet (Accessibility).
     func start() -> Bool {
@@ -26,10 +31,13 @@ final class Hotkey: @unchecked Sendable {
             Log.write("shortcut: macOS refused to share the keyboard"); return false
         }
         self.tap = tap
-        let t = Thread {
+        let t = Thread { [self] in
+            lock.withLock { loop = CFRunLoopGetCurrent() }
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             CFRunLoopRun()
+            CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap)
+            if down { down = false; onUp?(nowMs()) }        // nobody will see the key come up
         }
         t.name = "whisper-ultra.keyboard"; t.qualityOfService = .userInteractive; t.start()
         isRunning = true
@@ -37,7 +45,18 @@ final class Hotkey: @unchecked Sendable {
         return true
     }
 
-    static func isKey(_ code: Int64, _ key: ShortcutKey) -> Bool { code == [.rightOption: 61, .rightCommand: 54, .rightControl: 62, .rightShift: 60, .function: 63][key]! }
+    /// The permission was taken away: the link is dead, also when it is given back.
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        let l = lock.withLock { defer { loop = nil; _tap = nil }; return loop }
+        if let l { CFRunLoopStop(l) }
+        Log.write("shortcut: no longer listening")
+    }
+    var isAlive: Bool { tap.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false }
+
+    static func isKey(_ c: Int64, _ key: ShortcutKey) -> Bool { c == Int64(code(key)) }
+    static func code(_ key: ShortcutKey) -> CGKeyCode { ([.rightOption: 61, .rightCommand: 54, .rightControl: 62, .rightShift: 60, .function: 63] as [ShortcutKey: CGKeyCode])[key]! }
     static func isHeld(_ flags: UInt64, _ key: ShortcutKey) -> Bool {
         flags & ([.rightOption: 0x40, .rightCommand: 0x10, .rightControl: 0x2000, .rightShift: 0x04, .function: 0x800000] as [ShortcutKey: UInt64])[key]! != 0
     }
@@ -45,11 +64,18 @@ final class Hotkey: @unchecked Sendable {
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            // Without the permission this would only hold up the keyboard.
+            guard AXIsProcessTrusted() else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.refreshPermissions() } }
+                return pass
+            }
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-            if down { down = false; onUp?(nowMs()) }     // the key may have come up while nobody was looking
+            // The key may have come up while nobody was looking. When it is still held, somebody is still talking.
+            if down, !CGEventSource.keyState(.hidSystemState, key: Self.code(key)) { down = false; onUp?(nowMs()) }
             Log.write("shortcut: macOS paused the keyboard link, switched it on again")
             return pass
         }
+        if forget.exchange(false, ordering: .relaxed) { down = false }
         let code = event.getIntegerValueField(.keyboardEventKeycode), key = key
         if type == .flagsChanged {
             guard Self.isKey(code, key) else { return pass }

@@ -14,7 +14,7 @@ cp Info.plist "$app/Contents/Info.plist"
 # Different for every install, so an open copy notices that a newer one is there.
 plutil -replace CFBundleVersion -string "$(date -u +%Y%m%d.%H%M%S)" "$app/Contents/Info.plist"
 if [[ ! -f build/AppIcon.icns ]]; then swift scripts/icon.swift build/AppIcon.iconset; iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns; fi
-cp build/AppIcon.icns LICENSE THIRD-PARTY.md scripts/get.sh "$app/Contents/Resources/"
+cp build/AppIcon.icns LICENSE THIRD-PARTY.md Resources/Tidy.model scripts/get.sh "$app/Contents/Resources/"
 mkdir "$app/Contents/Resources/en.lproj"; cp -R scripts/zh-Hant.lproj "$app/Contents/Resources/"
 cp Vendor/FluidAudio/LICENSE "$app/Contents/Resources/FluidAudio-LICENSE.txt"
 id=$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')

@@ -1,0 +1,93 @@
+name: WhisperUltraPhone
+options:
+  bundleIdPrefix: io.github.shredcrypt
+  deploymentTarget: { iOS: "26.0" }
+  createIntermediateGroups: true
+packages:
+  WhisperUltra: { path: .. }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.3"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: $(WHISPER_ULTRA_TEAM)
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  WhisperUltraPhone:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies:
+      - target: WhisperUltraKeyboard
+      - package: WhisperUltra
+        product: WhisperUltraKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.shredcrypt.whisper-ultra.phone
+        PRODUCT_NAME: WhisperUltra
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Whisper Ultra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSMicrophoneUsageDescription: Whisper Ultra turns what you say into text on this iPhone. The sound never leaves it.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: App/App.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.shredcrypt.whisper-ultra]
+  WhisperUltraKeyboard:
+    type: app-extension
+    platform: iOS
+    sources: [Keyboard, Shared, { path: ../Resources/Tidy.model, buildPhase: resources }]
+    postCompileScripts:      # iOS has no list of English words, so the Mac's comes along
+      - name: English words
+        script: install -m 644 /usr/share/dict/web2 "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/words"
+        inputFiles: [/usr/share/dict/web2]
+        outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/words]
+    dependencies:
+      - package: WhisperUltra
+        product: WhisperUltraKit
+      - sdk: WebKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.shredcrypt.whisper-ultra.phone.keyboard
+        PRODUCT_NAME: WhisperUltraKeyboard
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Whisper Ultra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSMicrophoneUsageDescription: Whisper Ultra turns what you say into text on this iPhone. The sound never leaves it.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+    entitlements:
+      path: Keyboard/Keyboard.entitlements
+      properties:
+        com.apple.security.application-groups: [group.io.github.shredcrypt.whisper-ultra]
+  PhoneTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: WhisperUltraPhone }]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: io.github.shredcrypt.whisper-ultra.phone.tests, GENERATE_INFOPLIST_FILE: YES } }
+schemes:
+  WhisperUltraPhone:
+    build: { targets: { WhisperUltraPhone: all } }
+    run: { config: Release }
+    test: { config: Debug, targets: [PhoneTests] }

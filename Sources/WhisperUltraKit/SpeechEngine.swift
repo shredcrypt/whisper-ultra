@@ -24,9 +24,11 @@ public final class SpeechEngine: @unchecked Sendable {
     private var _state = State.missing
     public private(set) var state: State {
         get { lock.withLock { _state } }
-        set { lock.withLock { _state = newValue }; onState?(newValue) }
+        set { lock.withLock { _state = newValue; return stateTo }?(newValue) }
     }
-    public var onState: ((State) -> Void)?
+    /// Changed on the main thread while `thread` calls it.
+    public var onState: ((State) -> Void)? { get { lock.withLock { stateTo } } set { lock.withLock { stateTo = newValue } } }
+    private var stateTo: ((State) -> Void)?
     private var loaded: (SpeechModel, Hardware)?
     private var lastActiveAt: Double = 0
     private var ticket = 0
@@ -35,23 +37,32 @@ public final class SpeechEngine: @unchecked Sendable {
     public init() {}
 
     public static var modelsBase: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        Places.home.appendingPathComponent("Library/Application Support", isDirectory: true)
             .appendingPathComponent("FluidAudio", isDirectory: true)
             .appendingPathComponent("Models", isDirectory: true)
     }
 
-    public static func folder(_ m: SpeechModel) -> URL {
+    public static func folder(_ m: SpeechModel) -> URL { folder(m, in: modelsBase) }
+    private static func folder(_ m: SpeechModel, in base: URL) -> URL {
         switch m {
         case .cohere2Nano:
-            return modelsBase.appendingPathComponent(CohereAsrConfig.Model.transcribe2Nano.repo.folderName)
+            return base.appendingPathComponent(CohereAsrConfig.Model.transcribe2Nano.repo.folderName)
         case .unified:
-            return modelsBase.appendingPathComponent(UnifiedModelFamily.parakeetEnglish.repo.folderName)
+            return base.appendingPathComponent(UnifiedModelFamily.parakeetEnglish.repo.folderName)
         case .v3:
-            return AsrModels.defaultCacheDirectory(for: .v3)
+            let usual = AsrModels.defaultCacheDirectory(for: .v3)
+            return base == modelsBase ? usual : base.appendingPathComponent(usual.lastPathComponent)
         }
     }
 
+    /// `ios/install.sh` writes "no" in there before it copies the model to an iPhone, and "yes" when all of it is there. Without this file nobody copied anything.
+    static var copied: URL { modelsBase.appendingPathComponent("copied") }
+    public static func isHalfCopied(_ mark: URL) -> Bool {
+        (try? String(contentsOf: mark, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) == "no"
+    }
+
     public static func isDownloaded(_ m: SpeechModel) -> Bool {
+        if m == .cohere2Nano, isHalfCopied(copied) { return false }
         let dir = folder(m)
         let fm = FileManager.default
         switch m {
@@ -79,113 +90,282 @@ public final class SpeechEngine: @unchecked Sendable {
         return n
     }
 
+    /// Said only by the newest `prepare`: another model may have been chosen while the one before was still on its way.
+    func say(_ s: State, _ mine: Int) { lock.withLock { () -> ((State) -> Void)? in guard ticket == mine else { return nil }; _state = s; return stateTo }?(s) }
+
     /// Downloads if needed, loads, and runs one silent pass so that the first real one is fast.
     public func prepare(_ s: Settings) {
         let mine = lock.withLock { ticket += 1; return ticket }
         Task.detached(priority: .userInitiated) { [self] in
             do {
                 let reset = lock.withLock {
-                    guard misses[s.model, default: 0] >= 2 else { return false }
-                    misses[s.model] = 0; return true
+                    misses[s.model, default: 0] >= 2
                 }
                 if reset {
                     Log.write("model: would not start twice, downloading it afresh")
-                    try? Self.delete(s.model)
-                }
-                if !Self.isDownloaded(s.model) {
-                    state = .downloading(0)
+                    say(.downloading(0), mine)
+                    do {
+                        try await Self.fetchAfresh(s.model) { [weak self] p in self?.say(.downloading(min(0.99, p)), mine) }
+                        lock.withLock { misses[s.model] = 0 }
+                    } catch {
+                        guard Self.isDownloaded(s.model) else { throw error }
+                        Log.write("model: download failed (\(error)), trying the old files once more")
+                    }
+                } else if !Self.isDownloaded(s.model) {
+                    say(.downloading(0), mine)
                     Log.write("model: downloading \(s.model.rawValue)")
-                    try await Self.download(s.model) { [weak self] p in
-                        self?.state = .downloading(min(0.99, p))
+                    try await Self.download(s.model, to: Self.modelsBase) { [weak self] p in
+                        self?.say(.downloading(min(0.99, p)), mine)
                     }
                 }
                 guard lock.withLock({ ticket == mine }) else { return }
                 thread.run { [self] in load(s) }
             } catch {
                 Log.write("model: download failed (\(error))")
-                state = .failed(later("The speech model could not be downloaded. Check the internet connection, then press Try Again."))
+                say(.failed(later("The speech model could not be downloaded. Check the internet connection, then press Try Again.")), mine)
             }
         }
     }
 
-    private static func download(_ m: SpeechModel, progress: @escaping @Sendable (Double) -> Void) async throws {
+    /// Only gets the files; the iPhone app does this for its keyboard, which loads them itself.
+    public static func fetch(_ m: SpeechModel, progress: @escaping @Sendable (Double) -> Void) async throws {
+        if !isDownloaded(m) {
+            try await download(m, to: modelsBase, progress: progress)
+            if m == .cohere2Nano { try? FileManager.default.removeItem(at: copied) }
+        }
+        noBackup(m)
+    }
+    private static func noBackup(_ m: SpeechModel) {
+        #if os(iOS)
+        var dir = folder(m), v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? dir.setResourceValues(v)
+        #endif
+    }
+    /// Gets the files although there are some, because they seem to be damaged. The old ones stay until all of the new ones are there:
+    /// the reason may have been another one, and without internet or room for both there would be no model at all.
+    public static func fetchAfresh(_ m: SpeechModel, progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard hasRoom(for: size(m), free: free) else { throw NoRoom() }
+        fetching.store(true, ordering: .relaxed); defer { fetching.store(false, ordering: .relaxed) }
+        try await download(m, to: fresh, progress: progress)
+        try put(folder(m, in: fresh), inPlaceOf: folder(m))
+        try? FileManager.default.removeItem(at: fresh)
+        if m == .cohere2Nano { try? FileManager.default.removeItem(at: copied) }
+        noBackup(m)
+    }
+    public struct NoRoom: Error {}
+    /// Room for a second copy of the model (it may have been half gone: then what the biggest one that a phone gets needs) and a little more. nil: nobody knows, so it is tried.
+    public static func hasRoom(for bytes: Int, free: Int?) -> Bool { free.map { $0 >= max(bytes, 450_000_000) + 150_000_000 } ?? true }
+    private static var free: Int? {
+        let v = try? modelsBase.deletingLastPathComponent().deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        // The first one is 0 where the system cannot say.
+        return [v?.volumeAvailableCapacityForImportantUsage.map(Int.init), v?.volumeAvailableCapacity].compactMap { $0 }.filter { $0 > 0 }.max()
+    }
+    private static var fresh: URL { modelsBase.appendingPathComponent("Fresh", isDirectory: true) }
+    private static let fetching = Atomic<Bool>(false)
+    /// A model works: what is left of a download that was never finished only takes up space. Not one that the iPhone app is still busy with.
+    public static func removeFresh(_ dir: URL? = nil) {
+        let dir = dir ?? fresh, fm = FileManager.default
+        guard !fetching.load(ordering: .relaxed), fm.fileExists(atPath: dir.path) else { return }
+        var last = (try? fm.attributesOfItem(atPath: dir.path))?[.modificationDate] as? Date ?? .distantPast
+        for case let u as URL in fm.enumerator(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) ?? .init() {
+            last = max(last, (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+        }
+        guard abs(last.timeIntervalSinceNow) > 3600 else { return }
+        do { try fm.removeItem(at: dir); Log.write("model: removed a download that was never finished") } catch { Log.write("model: an old download stays (\(error))") }
+    }
+    public static func put(_ new: URL, inPlaceOf old: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: old.path) { _ = try fm.replaceItemAt(old, withItemAt: new) } else {
+            try fm.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: new, to: old)
+        }
+    }
+
+    private static func download(_ m: SpeechModel, to base: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         switch m {
         case .cohere2Nano:
             try await ModelHub.download(
                 CohereAsrConfig.Model.transcribe2Nano.repo,
-                to: modelsBase,
+                to: base,
                 variant: "base"
             ) { p in progress(p.fractionCompleted) }
         case .unified:
             let fam = UnifiedModelFamily.parakeetEnglish
             try await ModelHub.download(
                 fam.repo,
-                to: modelsBase,
+                to: base,
                 variant: "offline"
             ) { p in progress(p.fractionCompleted) }
         case .v3:
-            _ = try await AsrModels.download(version: .v3) { p in progress(p.fractionCompleted) }
+            _ = try await AsrModels.download(to: folder(m, in: base), version: .v3) { p in progress(p.fractionCompleted) }
         }
     }
 
     /// On `thread`. Loads again after `unload`, too.
+    ///
+    /// The Neural Engine is the fastest and leaves the rest of the machine free, but its first start can take a minute: the system
+    /// prepares the model for it, again whenever that work was thrown away, and sometimes it cannot do it at all. So nobody waits
+    /// for it: until it is ready the same model runs on the processor.
     func load(_ s: Settings) {
         if recognizer != nil, let l = loaded, l == (s.model, s.hardware) { configure(s); state = .ready; return }
         state = .loading
-        recognizer = nil
+        recognizer = nil; onProcessor = false
+        round += 1
         let t = nowMs()
         do {
-            let units: MLComputeUnits = switch s.hardware { case .auto: .cpuAndNeuralEngine; case .gpu: .cpuAndGPU; case .cpu: .cpuOnly }
-            let loadedModel: Recognizer
-            switch s.model {
-            case .cohere2Nano:
-                let dir = Self.folder(.cohere2Nano)
-                let box = SyncBox<Result<CoherePipeline.LoadedModels, Error>>()
-                let sem = DispatchSemaphore(value: 0)
-                Task.detached(priority: .userInitiated) {
-                    do {
-                        let m = try await CoherePipeline.loadModels(
-                            encoderDir: dir, decoderDir: dir, vocabDir: dir,
-                            model: .transcribe2Nano, computeUnits: units, wordTimestamps: false)
-                        box.value = .success(m)
-                    } catch {
-                        box.value = .failure(error)
-                    }
-                    sem.signal()
-                }
-                sem.wait()
-                let models = try box.value!.get()
-                loadedModel = .cohere(models, CohereMelSpectrogram())
-            case .unified:
-                let dir = Self.folder(.unified)
-                let cfg = MLModelConfiguration()
-                cfg.computeUnits = units
-                let mgr = UnifiedAsrManager(configuration: cfg, encoderPrecision: .int8)
-                let box = SyncBox<Error?>()
-                let sem = DispatchSemaphore(value: 0)
-                Task.detached(priority: .userInitiated) {
-                    do { try await mgr.loadModels(from: dir); box.value = nil } catch { box.value = error }
-                    sem.signal()
-                }
-                sem.wait()
-                if let err = box.value ?? nil { throw err }
-                loadedModel = .unified(mgr)
-            case .v3:
-                let f = try FastTdt(directory: Self.folder(.v3), encoderUnits: units)
-                loadedModel = .parakeet(f)
+            switch s.hardware {
+            case .gpu: recognizer = try Self.open(s.model, .cpuAndGPU)
+            case .cpu: recognizer = try Self.open(s.model, .cpuOnly)
+            case .auto: recognizer = try openAuto(s.model)
             }
-            recognizer = loadedModel
             loaded = (s.model, s.hardware)
             lock.withLock { misses[s.model] = 0 }
             configure(s)
             let t2 = nowMs()
-            warm()
-            Log.write(String(format: "model: %@ ready in %.0f ms, first pass %.0f ms, memory %.0f MB", s.model.rawValue, t2 - t, nowMs() - t2, Memory.footprintMB()))
+            // Somebody may be talking already. The processor needs no warming up.
+            if onProcessor { state = .ready; markUsed() } else { warm() }
+            let first = nowMs() - t2
+            Log.write(String(format: "model: %@ ready in %.0f ms%@, first pass %.0f ms, memory %.0f MB", s.model.rawValue, t2 - t, onProcessor ? " on the processor" : "", first, Memory.footprintMB()))
             state = .ready
+            DispatchQueue.global(qos: .background).async { Self.removeFresh() }
+            #if !os(iOS)
+            if s.hardware == .auto, !onProcessor, first > 500 { check(s.model) }
+            #endif
         } catch {
             Log.write("model: could not load (\(error))")
             let again = lock.withLock { let n = misses[s.model, default: 0] + 1; misses[s.model] = n; return n >= 2 }
             state = .failed(again ? later("The speech model still does not start, so its files may be damaged. Try Again downloads it afresh, which takes a few minutes.") : later("The speech model would not start. Press Try Again."))
+        }
+    }
+
+    /// How long the Neural Engine gets before the processor steps in. With everything prepared it needs 0.2 to 0.6 s.
+    static let patience = 900.0
+    /// Only on `thread`. Which load is the current one, so that a Neural Engine that comes late knows whether it is still wanted.
+    private var round = 0
+    /// Only on `thread`. The Neural Engine is not in use although it was asked for.
+    private(set) var onProcessor = false
+
+    private func openAuto(_ m: SpeechModel) throws -> Recognizer {
+        #if os(iOS)
+        return try Self.open(m, .cpuAndNeuralEngine)        // a keyboard may not take the memory for two
+        #else
+        // Known to be quick here: it gets a moment. Otherwise the processor goes first, alone, and is there sooner.
+        var opening: Opening?
+        if NeuralEngine.isProven(m) {
+            opening = Opening { try Self.open(m, .cpuAndNeuralEngine) }
+            if case .success(let fast)? = opening!.wait(Self.patience) { return fast }
+        }
+        guard let slow = try? Self.open(m, .cpuOnly) else {
+            return try (opening ?? Opening { try Self.open(m, .cpuAndNeuralEngine) }).wait(.infinity)!.get()
+        }
+        onProcessor = true
+        if let opening { takeOver(m, opening) }
+        else if !NeuralEngine.isResting { takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) }) }
+        return slow
+        #endif
+    }
+    /// The Neural Engine takes over as soon as it is ready, if it is any good.
+    private func takeOver(_ m: SpeechModel, _ opening: Opening) {
+        let mine = round, settling = settling
+        settling.enter()
+        opening.then { [weak self] r in
+            defer { settling.leave() }
+            guard case .success(let fast) = r else { NeuralEngine.rest("it did not start"); return }
+            Self.pass(fast)                                 // the first one is always slow
+            let a = Self.time { Self.pass(fast) }
+            settling.enter()
+            guard let self else { settling.leave(); return }
+            self.thread.run { [weak self] in
+                defer { settling.leave() }
+                guard let self, self.round == mine, let now = self.recognizer else { return }
+                let b = min(Self.time { Self.pass(now) }, Self.time { Self.pass(now) })
+                // Where the system could not prepare it, the "Neural Engine" is a slow stand-in that takes 2 GB.
+                guard a < b * 1.5 else { NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b)); return }
+                self.recognizer = fast; self.onProcessor = false; self.markUsed(); NeuralEngine.proven(m)
+                Log.write(String(format: "model: the Neural Engine takes over, %.0f ms a pass, the processor %.0f, memory %.0f MB", a, b, Memory.footprintMB()))
+            }
+        }
+    }
+    private let settling = DispatchGroup()
+    /// Waits until it is decided who reads, the Neural Engine or the processor. For the install script, so that the app itself starts at once.
+    public func settle(_ seconds: Double) { _ = settling.wait(timeout: .now() + seconds) }
+    /// The Neural Engine was there at once but reads slowly: the processor takes over if it is faster.
+    private func check(_ m: SpeechModel) {
+        guard let now = recognizer, let slow = try? Self.open(m, .cpuOnly) else { return }
+        let a = min(Self.time { Self.pass(now) }, Self.time { Self.pass(now) })
+        Self.pass(slow)
+        let b = Self.time { Self.pass(slow) }
+        guard a >= b * 1.5 else { return }
+        recognizer = slow; onProcessor = true
+        NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b))
+    }
+
+    /// Now and then while nobody is talking: back to the light, fast way when something kept the model from it at the start.
+    public func improve(_ s: Settings, unless busy: @escaping @Sendable () -> Bool) {
+        thread.run { [self] in
+            guard recognizer != nil, let l = loaded, l == (s.model, s.hardware), !busy() else { return }
+            let room = Disk.freeGB >= Disk.needed
+            if !room { afresh = false }
+            // With a full disk the system cannot put the prepared model there and holds all of it in memory.
+            if Memory.footprintMB() > Self.heavy, room, !afresh {
+                afresh = true                               // once, however it ends
+                Log.write("model: there is room on the disk again, starting it afresh")
+                recognizer = nil; loaded = nil; load(s)
+            } else if onProcessor, s.hardware == .auto, room, !NeuralEngine.isResting {
+                NeuralEngine.rest("trying again")           // once, however it ends; taking over ends the rest
+                let m = s.model
+                takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) })
+            }
+        }
+    }
+    /// Only on `thread`.
+    private var afresh = false
+    /// The model is held in memory as a whole because the disk has no room for it.
+    public static var needsDisk: Bool { Memory.footprintMB() > heavy && Disk.freeGB < Disk.needed }
+    static let heavy = 900.0
+
+    /// Reads one model from the disk into memory. Takes as long as it takes.
+    private static func open(_ m: SpeechModel, _ units: MLComputeUnits) throws -> Recognizer {
+        func wait<T>(_ job: @escaping @Sendable () async throws -> T) throws -> T {
+            let box = SyncBox<Result<T, Error>>(), done = DispatchSemaphore(value: 0)
+            Task.detached(priority: .userInitiated) {
+                do { box.value = .success(try await job()) } catch { box.value = .failure(error) }
+                done.signal()
+            }
+            done.wait()
+            return try box.value!.get()
+        }
+        let dir = folder(m)
+        switch m {
+        case .cohere2Nano:
+            return .cohere(try wait {
+                try await CoherePipeline.loadModels(encoderDir: dir, decoderDir: dir, vocabDir: dir, model: .transcribe2Nano, computeUnits: units, wordTimestamps: false)
+            }, CohereMelSpectrogram())
+        case .unified:
+            let cfg = MLModelConfiguration(); cfg.computeUnits = units
+            let mgr = UnifiedAsrManager(configuration: cfg, encoderPrecision: .int8)
+            try wait { try await mgr.loadModels(from: dir) }
+            return .unified(mgr)
+        case .v3:
+            return .parakeet(try FastTdt(directory: dir, encoderUnits: units))
+        }
+    }
+
+    private static func time(_ job: () -> Void) -> Double { let t = nowMs(); job(); return nowMs() - t }
+
+    /// Reads one second of silence.
+    private static func pass(_ r: Recognizer, aborted: () -> Bool = { false }) {
+        let quiet = [Float](repeating: 0, count: 16_000)
+        switch r {
+        case .cohere(let models, let mel):
+            _ = try? CoherePipeline.transcribeWindowSync(audio: quiet, models: models, language: .english, transcriptMode: .clean, mel: mel, computeConfidences: false, aborted: aborted)
+        case .unified(let mgr):
+            let sem = DispatchSemaphore(value: 0)
+            Task.detached(priority: .userInitiated) { _ = try? await mgr.transcribe(quiet); sem.signal() }
+            sem.wait()
+        case .parakeet(let f):
+            _ = try? f.transcribe(quiet, look: .normal, aborted: aborted)
         }
     }
 
@@ -220,26 +400,14 @@ public final class SpeechEngine: @unchecked Sendable {
 
     func warm(aborted: () -> Bool = { false }) {
         guard nowMs() - lastActiveAt > 20_000 else { return }
-        let quiet = [Float](repeating: 0, count: 16_000)
-        switch recognizer {
-        case .cohere(let models, let mel):
-            _ = try? CoherePipeline.transcribeWindowSync(audio: quiet, models: models, language: .english, transcriptMode: .clean, mel: mel, computeConfidences: false, aborted: aborted)
-        case .unified(let mgr):
-            let sem = DispatchSemaphore(value: 0)
-            Task.detached(priority: .userInitiated) { _ = try? await mgr.transcribe(quiet); sem.signal() }
-            sem.wait()
-        case .parakeet(let f):
-            _ = try? f.transcribe(quiet, look: .normal, aborted: aborted)
-        case nil:
-            break
-        }
+        if let recognizer { Self.pass(recognizer, aborted: aborted) }
         lastActiveAt = nowMs()
     }
 
     public func unload(unless busy: @escaping @Sendable () -> Bool = { false }) {
         thread.run { [self] in
             guard recognizer != nil, !busy() else { return }
-            recognizer = nil; loaded = nil; state = .asleep
+            recognizer = nil; loaded = nil; round += 1; state = .asleep
             Log.write(String(format: "model: unloaded, memory %.0f MB", Memory.footprintMB()))
         }
     }
@@ -249,6 +417,68 @@ public final class SpeechEngine: @unchecked Sendable {
         if FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.removeItem(at: dir)
         }
+    }
+}
+
+public enum Disk {
+    /// What the system wants free before it keeps a prepared model (about 0.7 GB) instead of making it again every time.
+    public static let needed = 2.5
+    public static var freeGB: Double {
+        let v = try? SpeechEngine.modelsBase.deletingLastPathComponent().deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        return Double(v?.volumeAvailableCapacity ?? .max) / 1e9
+    }
+}
+
+/// A model being opened on its own thread, which nobody has to wait for.
+private final class Opening: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var result: Result<SpeechEngine.Recognizer, Error>?
+    private var next: ((Result<SpeechEngine.Recognizer, Error>) -> Void)?
+
+    init(_ job: @escaping () throws -> SpeechEngine.Recognizer) {
+        let t = Thread { [self] in
+            let r = Result { try autoreleasepool { try job() } }
+            lock.lock(); result = r; let go = next; next = nil; lock.broadcast(); lock.unlock()
+            go?(r)
+        }
+        t.qualityOfService = .userInitiated; t.stackSize = 4 << 20; t.start()
+    }
+    /// The model, or nil when it is not there after so many milliseconds.
+    func wait(_ ms: Double) -> Result<SpeechEngine.Recognizer, Error>? {
+        lock.lock(); defer { lock.unlock() }
+        let until = ms.isFinite ? Date(timeIntervalSinceNow: ms / 1000) : .distantFuture
+        while result == nil { if !lock.wait(until: until) { break } }
+        return result
+    }
+    /// Runs `go` on that thread, or right here if the model is there already.
+    func then(_ go: @escaping (Result<SpeechEngine.Recognizer, Error>) -> Void) {
+        lock.lock()
+        if let r = result { lock.unlock(); go(r) } else { next = go; lock.unlock() }
+    }
+}
+
+/// Remembers that the Neural Engine is of no use right now, so that not every start costs a minute of work and 2 GB for nothing.
+/// Forgotten after a restart of the machine, which repairs most of it, and after an hour (the Mac may only have been very busy). When it is of no use again, after a day.
+enum NeuralEngine {
+    private static let key = "neuralEngineRestsSince"
+    private static var store: UserDefaults { .standard }
+    private static var startedAt: Double {
+        var t = timeval(), n = MemoryLayout<timeval>.size
+        return sysctlbyname("kern.boottime", &t, &n, nil, 0) == 0 ? Double(t.tv_sec) : 0
+    }
+    static var isResting: Bool {
+        let since = store.double(forKey: key), now = Date().timeIntervalSince1970
+        return since > startedAt && since <= now && now - since < (store.integer(forKey: times) > 1 ? 86_400 : 3_600)
+    }
+    /// This model has run well on it since the last system update, which makes everything be prepared anew.
+    static func isProven(_ m: SpeechModel) -> Bool { !isResting && store.string(forKey: good) == mark(m) }
+    static func proven(_ m: SpeechModel) { store.set(mark(m), forKey: good); store.removeObject(forKey: key); store.removeObject(forKey: times) }
+    private static let times = "neuralEngineRests"
+    private static let good = "neuralEngineProven"
+    private static func mark(_ m: SpeechModel) -> String { m.rawValue + " " + ProcessInfo.processInfo.operatingSystemVersionString }
+    static func rest(_ why: String) {
+        store.set(Date().timeIntervalSince1970, forKey: key); store.set(store.integer(forKey: times) + 1, forKey: times); store.removeObject(forKey: good)
+        Log.write("model: stays on the processor for now, the Neural Engine is of no use (\(why))")
     }
 }
 

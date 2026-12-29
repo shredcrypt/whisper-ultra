@@ -119,6 +119,9 @@ import WhisperUltraKit
         let textBeforeCursor: String
         let textAfterCursor: String
         let cursorLocation: Int?
+        /// Behind what is selected.
+        let end: Int
+        let value: String
         let focusedElement: AXUIElement
     }
 
@@ -140,7 +143,46 @@ import WhisperUltraKit
         let before = ns.substring(with: NSRange(location: bStart, length: loc - bStart))
         let aLen = min(120, ns.length - end)
         let after = ns.substring(with: NSRange(location: end, length: aLen))
-        return CursorSnapshot(textBeforeCursor: before, textAfterCursor: after, cursorLocation: loc, focusedElement: el)
+        return CursorSnapshot(textBeforeCursor: before, textAfterCursor: after, cursorLocation: loc, end: end, value: value, focusedElement: el)
+    }
+    /// The cursor is certainly in no text box: a list of files or a button has it. Most apps that cannot be asked do have one.
+    static func isInNoBox() -> Bool {
+        guard AXIsProcessTrusted(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        guard let el = copyElement(app, kAXFocusedUIElementAttribute as CFString), let role = copyString(el, kAXRoleAttribute as CFString) else { return false }
+        return [kAXListRole, kAXOutlineRole, kAXBrowserRole, kAXButtonRole, kAXImageRole].contains(role)
+    }
+
+    /// The app, and with `closely` the box and the window that the cursor is in.
+    static func place(closely: Bool) -> Place? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+        guard closely, AXIsProcessTrusted() else { return Place(pid: pid) }
+        // Real ones only: our own ⌘V is not among them.
+        func ago(_ t: CGEventType) -> Double { nowMs() - CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) * 1000 }
+        let click = ago(.leftMouseDown), acted = max(click, ago(.keyDown))
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.025)
+        guard let box = copyElement(app, kAXFocusedUIElementAttribute as CFString), let window = copyElement(app, kAXFocusedWindowAttribute as CFString) else { return Place(pid: pid, actedAt: acted) }
+        AXUIElementSetMessagingTimeout(window, 0.025)
+        AXUIElementSetMessagingTimeout(box, 0.025)
+        var p = Place(pid: pid, box: box, window: window, title: copyString(window, kAXTitleAttribute as CFString))
+        var all: CFArray?
+        if AXUIElementCopyMultipleAttributeValues(box, [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray, [], &all) == .success, let all = all as? [AnyObject], all.count == 3 {
+            p.role = all[0] as? String
+            var at = CGPoint.zero, size = CGSize.zero
+            if CFGetTypeID(all[1]) == AXValueGetTypeID(), CFGetTypeID(all[2]) == AXValueGetTypeID(), AXValueGetValue(all[1] as! AXValue, .cgPoint, &at), AXValueGetValue(all[2] as! AXValue, .cgSize, &size) { p.frame = CGRect(origin: at, size: size) }
+        }
+        p.actedAt = acted; p.clickedAt = click; p.pointer = CGEvent(source: nil)?.location
+        p.isTerminal = NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map(terminals.contains) == true
+        return p
+    }
+    /// This app does not answer at all right now: it is busy, and will take the text when it is done.
+    static func isStuck(_ pid: pid_t?) -> Bool {
+        guard AXIsProcessTrusted(), let pid, pid != getpid() else { return false }
+        let app = AXUIElementCreateApplication(pid); var ref: CFTypeRef?
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &ref) == .cannotComplete
     }
 
     /// Reads the current value of the previously focused element (if it still responds).
@@ -150,7 +192,7 @@ import WhisperUltraKit
     }
 
     /// Where the cursor stands in it.
-    nonisolated static func cursor(in element: AXUIElement) -> Int? { copyRange(element, kAXSelectedTextRangeAttribute as CFString).map { $0.location + $0.length } }
+    nonisolated static func cursor(in element: AXUIElement) -> Int? { AXUIElementSetMessagingTimeout(element, 0.025); return copyRange(element, kAXSelectedTextRangeAttribute as CFString).map { $0.location + $0.length } }
 
     private static func copyElement(_ el: AXUIElement, _ attr: CFString) -> AXUIElement? {
         var ref: CFTypeRef?
@@ -173,5 +215,44 @@ import WhisperUltraKit
         guard AXValueGetType(axVal) == .cfRange else { return nil }
         var range = CFRange()
         return AXValueGetValue(axVal, .cfRange, &range) ? range : nil
+    }
+}
+
+/// Where a text belongs.
+struct Place {
+    let pid: pid_t
+    var box: AXUIElement? = nil, window: AXUIElement? = nil, title: String? = nil, at = nowMs()
+    var role: String? = nil, frame: CGRect? = nil
+    /// The last click or key of the person.
+    var actedAt = -Double.infinity
+    var clickedAt = -Double.infinity, pointer: CGPoint? = nil, isTerminal = false
+
+    @MainActor static func now(closely: Bool) -> Place? { ScreenContext.place(closely: closely) }
+    /// Another app, or another box in another window or tab. Some apps make their boxes anew all the time, so that alone says nothing,
+    /// and neither does a title that only counts something. What is not known counts as the same.
+    /// When somebody clicked or typed since, less is enough: another chat may well be in the same box, or another box in the same window.
+    func isSame(as o: Place) -> Bool {
+        guard pid == o.pid else { return false }
+        // An app that does not say where the cursor is: it may be anywhere once somebody has clicked or typed.
+        guard let box, let window, let b = o.box, let w = o.window else { return actedAt <= o.at }
+        let sameBox = CFEqual(box, b)
+        if actedAt > o.at {
+            // The title of a terminal is what runs in it.
+            if sameBox, isTerminal { return true }
+            // Another chat has been picked from the list at its side, in an app that does not say so.
+            if clickedAt > o.at, let p = pointer, let f = frame, !f.insetBy(dx: -40, dy: -40).contains(p) { return false }
+            guard CFEqual(window, w), Self.exact(title) == Self.exact(o.title) else { return false }
+            guard !sameBox, let f = frame, let g = o.frame else { return true }
+            // One that was made anew is where the old one was. It may have grown, up or down.
+            return role == o.role && abs(f.minX - g.minX) < 3 && (abs(f.minY - g.minY) < 3 || abs(f.maxY - g.maxY) < 3)
+        }
+        return sameBox || CFEqual(window, w) && Self.plain(title) == Self.plain(o.title)
+    }
+    /// "(3) Inbox •" is still "Inbox".
+    static func plain(_ t: String?) -> String { String((t ?? "").lowercased().filter(\.isLetter)) }
+    /// "Ticket 1041" is not "Ticket 1042", but "(3) Anna" is "Anna", and so is one that has only been saved.
+    static func exact(_ t: String?) -> String {
+        let t = (t ?? "").lowercased().replacing(#/[(\[]\d+\+?[)\]]/#, with: "").replacing(#/\b\d+\+? (new|unread)( (item|message|notification|email|mention|chat|reply|replie)s?)?\b/#, with: "")
+        return t.split { !$0.isLetter && !$0.isNumber }.filter { !["edited", "saved", "saving", "autosaved", "unsaved", "modified"].contains($0) }.joined(separator: " ")
     }
 }

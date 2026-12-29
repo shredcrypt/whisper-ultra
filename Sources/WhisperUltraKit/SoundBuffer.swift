@@ -2,25 +2,52 @@ import Accelerate
 import Foundation
 
 /// The recording so far: 16 kHz, one channel. Written by the microphone thread, read by the speech thread.
+/// Kept in pieces of 4 s: one long array would have to be copied each time it grows, and a keyboard has no room for two.
 public final class SoundBuffer: @unchecked Sendable {
     private var lock = os_unfair_lock_s()
-    private var data: [Float] = []
+    private static let size = 1 << 16
+    private var pieces: [[Float]] = [], total = 0        // all full but the last one
     private var silenced: [Range<Int>] = []
 
-    public init() { data.reserveCapacity(16_000 * 60) }
+    public init() {}
     private func locked<T>(_ body: () -> T) -> T { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return body() }
 
-    public func append(_ x: UnsafeBufferPointer<Float>) { locked { data.append(contentsOf: x) } }
-    public func append(_ x: [Float]) { locked { data.append(contentsOf: x) } }
+    private func add(_ x: UnsafeBufferPointer<Float>) {
+        var i = 0
+        while i < x.count {
+            if total == pieces.count * Self.size { var p = [Float](); p.reserveCapacity(Self.size); pieces.append(p) }
+            let n = min(x.count - i, pieces.count * Self.size - total)
+            pieces[pieces.count - 1].append(contentsOf: UnsafeBufferPointer(rebasing: x[i..<(i + n)]))
+            total += n; i += n
+        }
+    }
+    public func append(_ x: UnsafeBufferPointer<Float>) { locked { add(x) } }
+    public func append(_ x: [Float]) { x.withUnsafeBufferPointer { p in locked { add(p) } } }
     /// Everything from there on is written anew.
-    public func replace(from: Int, _ x: [Float]) { locked { data.replaceSubrange(min(from, data.count)..., with: x) } }
-    public var count: Int { locked { data.count } }
+    public func replace(from: Int, _ x: [Float]) {
+        x.withUnsafeBufferPointer { p in
+            locked {
+                let from = min(max(0, from), total), full = (from + Self.size - 1) / Self.size
+                pieces.removeLast(pieces.count - full)
+                if let last = pieces.indices.last { pieces[last].removeLast(pieces[last].count - (from - last * Self.size)) }
+                total = from
+                add(p)
+            }
+        }
+    }
+    public var count: Int { locked { total } }
     /// Without the stretches in `muted`, unless the `whole` sound is asked for.
     public func copy(_ from: Int, _ to: Int, whole: Bool = false) -> [Float] {
         locked {
-            let a = max(0, from), b = min(to, data.count)
+            let a = max(0, from), b = min(to, total)
             guard a < b else { return [] }
-            var x = Array(data[a..<b])
+            var x = [Float](unsafeUninitializedCapacity: b - a) { out, n in
+                while n < b - a {
+                    let at = a + n, start = at % Self.size, k = min(b - at, Self.size - start)
+                    pieces[at / Self.size].withUnsafeBufferPointer { (out.baseAddress! + n).initialize(from: $0.baseAddress! + start, count: k) }
+                    n += k
+                }
+            }
             if !whole { for m in silenced { Self.silence(&x, m.lowerBound - a, m.upperBound - a) } }
             return x
         }

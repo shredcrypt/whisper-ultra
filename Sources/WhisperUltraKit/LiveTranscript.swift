@@ -12,6 +12,8 @@ public final class LiveTranscript {
         public var text: String                 // with its punctuation, no spaces around it
         public var start: Double, end: Double   // seconds
         public var confidence: Float
+        var kept = false                        // said on purpose, see `Stays`: no clean-up may take it out
+        private enum CodingKeys: String, CodingKey { case text, start, end, confidence }
         public init(text: String, start: Double, end: Double, confidence: Float) {
             self.text = text; self.start = start; self.end = end; self.confidence = confidence
         }

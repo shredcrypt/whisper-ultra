@@ -25,20 +25,24 @@ public final class OwnVoice: @unchecked Sendable {
         set { if lock.withLock({ let new = _state != newValue; _state = newValue; return new }) { onState?(newValue) } }
     }
     public var isOn: Bool { lock.withLock { _on } }
-    public var onState: ((State) -> Void)?
+    public var onState: ((State) -> Void)? { get { lock.withLock { stateTo } } set { lock.withLock { stateTo = newValue } } }
+    /// These are changed on the main thread while `thread` calls them.
+    private var stateTo: ((State) -> Void)?
     /// Something about a voice is stored, so there is something to forget. Also while it's switched off.
     public private(set) var remembers: Bool {
         get { lock.withLock { _remembers } }
         set { if lock.withLock({ let new = _remembers != newValue; _remembers = newValue; return new }) { onRemembers?(newValue) } }
     }
-    public var onRemembers: ((Bool) -> Void)?
+    public var onRemembers: ((Bool) -> Void)? { get { lock.withLock { remembersTo } } set { lock.withLock { remembersTo = newValue } } }
+    private var remembersTo: ((Bool) -> Void)?
 
     /// The part for loud places could not be downloaded.
     public private(set) var filterMissing: Bool {
         get { lock.withLock { _filterMissing } }
         set { if lock.withLock({ let new = _filterMissing != newValue; _filterMissing = newValue; return new }) { onFilterMissing?(newValue) } }
     }
-    public var onFilterMissing: ((Bool) -> Void)?
+    public var onFilterMissing: ((Bool) -> Void)? { get { lock.withLock { filterMissingTo } } set { lock.withLock { filterMissingTo = newValue } } }
+    private var filterMissingTo: ((Bool) -> Void)?
     /// A few clear seconds of the voice are kept, so it can be picked out of loud music.
     public private(set) var hasSample: Bool {
         get { lock.withLock { _hasSample } }

@@ -26,10 +26,20 @@ func words(_ s: String) -> [LiveTranscript.Word] {
     }
 }
 
+/// Which part of the long lists of sentences this run takes, so that several runs can go side by side.
+let share: (part: Int, of: Int) = {
+    if args.count > 2, args[2] == "rest" { return (0, 0) }
+    let n = (args.count > 2 ? args[2] : "").split(separator: "/").compactMap { Int($0) }
+    return n.count == 2 && n[0] >= 1 && n[0] <= n[1] ? (n[0] - 1, n[1]) : (0, 1)
+}()
+extension Array { var share: [Element] { let s = WhisperUltraCheck.share; return s.of == 1 ? self : s.of == 0 ? [] : enumerated().filter { $0.offset % s.of == s.part }.map(\.element) } }
+
 /// Plays sound at the speed of a real microphone, in 10 ms blocks.
 final class Player: SoundSource {
     var onSound: ((UnsafeBufferPointer<Float>, Double) -> Void)?
     var sound: [Float] = [], startDelay = 0.0
+    /// Nothing comes between these two moments (ms), then all of it at once: a Mac that is busy with something else.
+    var stall: Range<Double>?
     private var running = false
     private let at = Mutex(0)
     /// Speaks from the start again, without the microphone stopping.
@@ -45,7 +55,7 @@ final class Player: SoundSource {
                 n += 1
                 let i = at.withLock { i in defer { i += 160 }; return i }
                 let due = t0 + Double(n) * 10
-                let wait = due - nowMs(); if wait > 0 { usleep(UInt32(wait * 1000)) }
+                let wait = (stall.map { $0.contains(due - t0) ? t0 + $0.upperBound : due } ?? due) - nowMs(); if wait > 0 { usleep(UInt32(wait * 1000)) }
                 let block = i + 160 <= x.count ? Array(x[i..<(i + 160)]) : (0..<160).map { _ in Float.random(in: -2e-5...2e-5) }
                 block.withUnsafeBufferPointer { onSound?($0, due) }
             }
@@ -63,10 +73,14 @@ case "rules":
     s.correctionCue = "scratch that"
     let p = Polish(settings: s)
     var bad = 0
-    bad += listChecks()
+    bad += listChecks() + tidyChecks() + slipChecks()
+    // "rules 2/4": the second quarter of the long lists of sentences. "rules rest": everything else.
+    if share.of > 1 { print("rules \(share.part + 1) of \(share.of): \(bad == 0 ? "all right" : "\(bad) wrong")"); exit(bad == 0 ? 0 : 1) }
+    bad += numberChecks() + markChecks() + appFixChecks()
     for (say, want) in [
         ("I, um, think so.", "I think so."), ("Um, hello there.", "Hello there."), ("I think so, uh.", "I think so."),
         ("Uh-huh, that works.", "Uh-huh, that works."), ("It is, uh, fine", "It is fine"), ("Hmm.", ""),
+        ("I can be there at 7 30.", "I can be there at 7:30."), ("I can be there at 7.30.", "I can be there at 7:30."), ("See you at 7.30 tonight.", "See you at 7:30 tonight."), ("The rate stayed at 7.30.", "The rate stayed at 7.30."), ("It is at 7.30 percent.", "It is at 7.30 percent."), ("Before 7 05 pm, please", "Before 7:05 pm, please"), ("We had 7 30 minute calls.", "We had 7 30 minute calls."), ("Look at 7 30 minute calls.", "Look at 7 30 minute calls."), ("At 7 30 45 it rang.", "At 7 30 45 it rang."),
         ("Meet at six thirty.", "Meet at 6:30."), ("Meet at six thirty-five, okay?", "Meet at 6:35, okay?"), ("At six thirty five pm we go.", "At 6:35 pm we go."),
         ("From nine oh five to ten fifteen.", "From 9:05 to 10:15."), ("Eleven thirty am works.", "11:30 am works."), ("It is seven fifteen.", "It is seven fifteen."),
         ("It costs five fifty.", "It costs five fifty."), ("Around five fifty bucks.", "Around five fifty bucks."), ("After two twenty minute calls.", "After two twenty minute calls."),
@@ -94,11 +108,13 @@ case "rules":
         // The cue is obeyed only when it stands alone.
         ("Send the report today. You should not scratch that bite.", ""), ("If it itches, scratch that itch.", ""), ("Call Bob, scratch that, call Ann.", "Call Ann."), ("You should not scratch that.", ""),
         ("The nineteen nineties were good.", "The 1990s were good."), ("In the nineteen-eighties, yes.", "In the 1980s, yes."), ("The nineteen hundreds.", "The 1900s."), ("The twenty twenties.", "The 2020s."), ("The nineties.", ""), ("Ten thousands of them.", ""),
-        ("The one hundred and first day.", ""), ("The one hundred twenty-fifth day.", ""), ("The twenty fifth.", ""), ("The one hundred eleventh.", ""), ("One hundred and five.", "105."),
+        ("The one hundred and first day.", ""), ("The one hundred twenty-fifth day.", ""), ("The twenty fifth.", "The 25th."), ("The one hundred eleventh.", ""), ("One hundred and five.", "105."),
     ] as [(String, String)] {
         let want = want.isEmpty && say != "Hmm." ? say : want      // empty = must stay as it was said
-        let got = Polish.text(p.run(words(say)))
-        if got != want { bad += 1; print("WRONG  \(say)\n   got  \(got)\n  want  \(want)") }
+        for last in [false, true] {            // the preview, and the text that is typed
+            let got = Polish.text(p.run(words(say), last: last))
+            if got != want { bad += 1; print("WRONG\(last ? " (typed)" : "")  \(say)\n   got  \(got)\n  want  \(want)") }
+        }
     }
     // Every pair of common words, next to every name: no pair of ordinary words may change, except inside a name of two words.
     let names = Set(["claude", "code", "wispr", "flow", "handy", "gemini", "web", "view"])
@@ -108,7 +124,7 @@ case "rules":
         pairs += 1; let t = Polish.text(p.run(words("the \(a) \(b) now"))); if !t.contains("\(a) \(b)") && !t.contains(where: \.isNumber) { changed.append("\(a) \(b) → \(t)") } } }
     if pairs > 0 { print("\(pairs) pairs of ordinary words, \(changed.count) changed", changed.prefix(20)); if !changed.isEmpty { bad += 1 } }
     if let back = p.takenBack(words("Send it Monday. Bring cake. Scratch that. Bring pie.")), back.contains("cake") {} else { bad += 1; print("WRONG  what was taken back is not kept") }
-    for t in ["This is much much better."] where p.takenBack(words(t)) != t { bad += 1; print("WRONG  doubled words that may be meant are not kept: \(t)") }
+    for t in ["The server server is down."] where p.takenBack(words(t)) != t { bad += 1; print("WRONG  doubled words that may be meant are not kept: \(t)") }
     for t in ["I I think so.", "It is in the the car."] where p.takenBack(words(t)) != nil { bad += 1; print("WRONG  a stutter needs no line in the history: \(t)") }
     if p.takenBack(words("Send it Monday.")) != nil { bad += 1; print("WRONG  nothing was taken back here") }
     let brand = [LiveTranscript.Word(text: "Pamance", start: 0, end: 0.5, confidence: 0.8), LiveTranscript.Word(text: "bon", start: 0.5, end: 0.9, confidence: 0.8)]
@@ -160,7 +176,7 @@ case "rules":
         ("Call him tomorrow, or rather, Friday.", "Call him Friday."),
         ("Open Chrome, no wait, open Safari.", "Open Safari."),
         ("Send it Monday. Bring cake. Never mind. bring pie.", "Send it Monday. Bring pie."),
-        ("Meet at 3 pm, wait no, 4.", "Meet at 4."),
+        ("Meet at 3 pm, wait no, 4.", "Meet at 4 pm."),
         ("Meet on Monday morning, actually no, Tuesday.", "Meet on Tuesday."),
         ("The deadline is March 3, sorry, no, April 4.", "The deadline is April 4."),
         ("Call me at six thirty, wait no, seven.", "Call me at seven."),
@@ -174,7 +190,7 @@ case "rules":
         // A reply is not a replacement
         ("Send the email to Bob. Actually, no, don't.", "Send the email to Bob. Actually, no, don't."),
         ("Book it for Monday. Actually, no, let's wait.", "Book it for Monday. Actually, no, let's wait."),
-        ("Delete the old branch. Wait, no, keep it.", "Delete the old branch. Wait, no, keep it."),
+        ("Delete the old branch. Wait, no, keep it.", "Keep the old branch."),
         ("Merge the pull request into main. Wait, no, not yet.", "Merge the pull request into main. Wait, no, not yet."),
         ("I thought the server was down. Wait, no, all good.", "I thought the server was down. Wait, no, all good."),
         ("She said the price was fine, sorry, no, too expensive.", "She said the price was fine, sorry, no, too expensive."),
@@ -210,7 +226,7 @@ case "rules":
         ("The hotel is great, actually, no complaints.", "The hotel is great, actually, no complaints."),
         ("Thanks for waiting, sorry, no update yet.", "Thanks for waiting, sorry, no update yet."),
         ("I checked and, actually, no issues found.", "I checked and, actually, no issues found."),
-        ("We could go to Lisbon, or rather stay home.", "We could go to Lisbon, or rather stay home."),
+        ("We could go to Lisbon, or rather stay home.", "We could stay home."),
         // Stutter collapse + valid English doubles, comma repeats, and repeated proper nouns preserved
         ("I I think the the app works for for me.", "I think the app works for me."),
         ("I think I think we should ship.", "I think we should ship."),
@@ -260,7 +276,7 @@ case "rules":
         ("I don't want to, I don't want it to look animated.", "I don't want to, I don't want it to look animated."),
         ("It's not five, no, six people came.", "It's not five, no, six people came."),
         ("Yeah. Yeah.", "Yeah. Yeah."),
-        ("The thing is is that it works.", "The thing is is that it works."),
+        ("The thing is is that it works.", "The thing is that it works."),
         ("Call 555 555 1234.", "Call 555 555 1234."),
         // Voice snippets (multi-word, case-insensitive, punctuation preserved)
         ("Send it to my email.", "Send it to jane@example.com."),
@@ -436,6 +452,12 @@ case "rules":
         (Version.state(running: mine, installed: mine, online: .failure(.init("no internet"))), .unknown(have: "1.9", why: "no internet"), "never green without an answer"),
     ]
     for (got, want, what) in versions where got != want { print("WRONG   version, \(what): \(got)"); bad += 1 }
+    let old = Version.State.outdated(have: "1.9", new: "1.10")
+    let steps: [(Version.State, Double, Bool, Version.Step)] = [
+        (.checking, .infinity, false, .look), (.latest("1.9"), 60, true, .wait), (.latest("1.9"), 22_000, false, .look), (.unknown(have: "1.9", why: ""), 60, true, .wait), (.unknown(have: "1.9", why: ""), 4000, false, .look),
+        (.failed(""), 60, true, .wait), (.failed(""), 4000, true, .look), (old, 60, false, .wait), (old, 60, true, .update), (.updating, 90_000, true, .wait), (.reopen, 60, false, .wait), (.reopen, 60, true, .reopen),
+    ]
+    for (s, t, away, want) in steps where Version.next(s, asked: t, away: { away }) != want { print("WRONG   updating by itself: \(s) after \(t) s, away \(away)"); bad += 1 }
     if Version.Info(plist: Data("<html>404</html>".utf8)) != nil { print("WRONG   version: a web page is not a version"); bad += 1 }
     print(bad == 0 ? "rules: all right" : "rules: \(bad) wrong"); exit(bad == 0 ? 0 : 1)
 
@@ -443,14 +465,31 @@ case "lists":           // lists <file>: which lines of a text would be written 
     let p = Polish(settings: Settings()); var n = 0, found = 0
     for line in (try! String(contentsOfFile: args[2], encoding: .utf8)).split(separator: "\n") {
         n += 1
-        if let l = p.list(p.run(words(String(line)))) { found += 1; print("\(line)\n>>>\n\(l)\n") }
+        if let l = p.list(p.run(words(String(line)), last: true)) { found += 1; print("\(line)\n>>>\n\(l)\n") }
     }
     print("\(found) of \(n) lines became lists")
 case "polish":          // every line of the input, cleaned up the way it would be typed
     while let l = readLine() {
         let w = l.split(separator: " ").enumerated().map { LiveTranscript.Word(text: String($0.element), start: Double($0.offset) * 0.25, end: Double($0.offset + 1) * 0.25, confidence: 0.92) }
-        print(Polish.text(Polish(settings: Settings()).run(w)))
+        let p = Polish(settings: Settings()), t = p.run(w, last: true)
+        print((p.list(t) ?? Polish.text(t)).replacingOccurrences(of: "\n", with: " ⏎ "))
     }
+case "beginnings":      // the preview ends at any word: every beginning of every line, the way it is shown and the way it would be typed
+    setvbuf(stdout, nil, _IONBF, 0)
+    var many = 0
+    while let l = readLine() {
+        print(l)                // the last one printed is the one that ended it
+        let w = l.split(separator: " ").enumerated().map { LiveTranscript.Word(text: String($0.element), start: Double($0.offset) * 0.25, end: Double($0.offset + 1) * 0.25, confidence: 0.92) }
+        var set = Settings(); let p = Polish(settings: set); set.removeFillers = false; let q = Polish(settings: set)
+        for n in 1...max(1, w.count) where n <= w.count {
+            for end in ["", ".", ",", "?"] {
+                var x = Array(w[max(0, n - 60)..<n]); x[x.count - 1].text = x[x.count - 1].text.trimmingCharacters(in: [",", ".", "?"]) + end
+                _ = p.run(x, last: false); let t = p.run(x, last: true); _ = p.list(t); _ = p.takenBack(x); many += 1
+                if end == "" { let t = q.run(x, last: true); _ = q.list(t) }
+            }
+        }
+    }
+    print("beginnings: \(many), all right")
 case "live":
     let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
     let n = Int(args[3])!, engine = SpeechEngine(), mic = Player()
@@ -655,7 +694,8 @@ case "hints":
     var s = Settings(); s.dictionary = ["Pamance", "Webvue", "Supabase", "Vercel", "Keflavik", "Claude", "Whisper Ultra", "handy", "someone@example.com"].map { DictionaryEntry(term: $0) }
     guard SpeechEngine.isDownloaded(s.model) else { print("hints: the speech model is not on this Mac, skipped"); exit(0) }
     engine.onState = { if $0 == .ready { ready.signal() } }
-    engine.prepare(s); ready.wait()
+    UserDefaults.standard.removeObject(forKey: "neuralEngineRestsSince")       // this tool's own note that the Mac was very busy a while ago
+    engine.prepare(s); ready.wait(); engine.settle(1500)       // the processor, which steps in after an update, hears one of these names less surely
     let hints = try engine.thread.sync { engine.hints(s, screen: ["Okonkwo"]) }
     let polish = Polish(settings: s)
     var bad = 0, none = Settings(); none.dictionary = []

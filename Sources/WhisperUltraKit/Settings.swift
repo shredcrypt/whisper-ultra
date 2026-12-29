@@ -79,7 +79,7 @@ public enum Hardware: String, Codable, CaseIterable, Sendable { case auto, gpu, 
 public enum OverlayPosition: String, Codable, CaseIterable, Sendable { case bottom, top }
 
 public struct Settings: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 3
+    public static let currentSchemaVersion = 4
     public var schemaVersion = Settings.currentSchemaVersion
     // Transcription
     public var model = SpeechModel.cohere2Nano
@@ -115,16 +115,18 @@ public struct Settings: Codable, Equatable, Sendable {
     public var digits = true
     public var lists = true
     public var trailingSpace = true
+    public var marks = Marks.everywhere         // full stops and commas
     // Cleanup
     public var cleanupInstructions = ""        // empty = the built-in ones
     public var correctionCue = ""
     // Models
-    public var unloadAfterMinutes = 60         // 0 = never; Cohere 2.0 Nano holds ~110 MB
+    public var unloadAfterMinutes = 0          // 0 = never: Cohere 2.0 Nano holds ~110 MB, and starting it again can take long on a full disk
     public var streaming = true
     public var hardware = Hardware.auto
     // App
     public var appLanguage = AppLanguage.auto  // menus and messages
     public var openAtLogin = true
+    public var updatesItself = true            // only a copy from the releases can
     public var historyLimit = 200
     public var imported = false
     public var importedWispr = false
@@ -184,11 +186,11 @@ public struct Settings: Codable, Equatable, Sendable {
         microphones = get(.microphones, d.microphones); keepMicReady = get(.keepMicReady, d.keepMicReady)
         shortcutKey = get(.shortcutKey, d.shortcutKey); shortcutMode = get(.shortcutMode, d.shortcutMode); holdMs = get(.holdMs, d.holdMs)
         translate = get(.translate, d.translate); silenceFilter = get(.silenceFilter, d.silenceFilter)
-        removeFillers = get(.removeFillers, d.removeFillers); trailingSpace = get(.trailingSpace, d.trailingSpace)
+        removeFillers = get(.removeFillers, d.removeFillers); trailingSpace = get(.trailingSpace, d.trailingSpace); marks = get(.marks, d.marks)
         digits = get(.digits, d.digits); lists = get(.lists, d.lists)
         cleanupInstructions = get(.cleanupInstructions, d.cleanupInstructions); correctionCue = get(.correctionCue, d.correctionCue)
         unloadAfterMinutes = get(.unloadAfterMinutes, d.unloadAfterMinutes); streaming = get(.streaming, d.streaming)
-        hardware = get(.hardware, d.hardware); openAtLogin = get(.openAtLogin, d.openAtLogin)
+        hardware = get(.hardware, d.hardware); openAtLogin = get(.openAtLogin, d.openAtLogin); updatesItself = get(.updatesItself, d.updatesItself)
         historyLimit = get(.historyLimit, d.historyLimit); imported = get(.imported, d.imported)
         importedWispr = get(.importedWispr, d.importedWispr)
         fullVolume = get(.fullVolume, d.fullVolume); keepRecordings = get(.keepRecordings, d.keepRecordings); recordingsGB = get(.recordingsGB, d.recordingsGB)
@@ -196,7 +198,7 @@ public struct Settings: Codable, Equatable, Sendable {
 
     public static let folder: URL = {
         let base = ProcessInfo.processInfo.environment["WHISPER_ULTRA_HOME"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Whisper Ultra")
+            ?? Places.home.appendingPathComponent("Library/Application Support/Whisper Ultra")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         if ProcessInfo.processInfo.environment["WHISPER_ULTRA_HOME"] == nil { takeOver(from: base.deletingLastPathComponent().appendingPathComponent("Murmur"), to: base) }
         return base
@@ -299,12 +301,12 @@ public struct Settings: Codable, Equatable, Sendable {
     }
 
     /// Takes over words, snippets, and choices from Handy, T3 Code, and Wispr Flow. Read-only; changes nothing there.
-    @discardableResult public mutating func importFromOtherApps(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Int {
+    @discardableResult public mutating func importFromOtherApps(home: URL = Places.home) -> Int {
         importFromOtherAppsDetailed(home: home).wordsAdded
     }
 
     /// Takes over words, snippets, and choices from Handy, T3 Code, and Wispr Flow, returning added and skipped counts.
-    public mutating func importFromOtherAppsDetailed(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> WisprImportResult {
+    public mutating func importFromOtherAppsDetailed(home: URL = Places.home) -> WisprImportResult {
         var words: [DictionaryEntry] = []
         let handy = home.appendingPathComponent("Library/Application Support/com.pais.handy/settings_store.json")
         if let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: handy))) as? [String: Any] {
@@ -344,7 +346,7 @@ public struct Settings: Codable, Equatable, Sendable {
     }
 
     /// Reads Wispr Flow's SQLite Dictionary table (read-only) to import non-deleted custom terms, auto-learned aliases, and voice snippets.
-    @discardableResult public mutating func importFromWisprFlow(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> WisprImportResult {
+    @discardableResult public mutating func importFromWisprFlow(home: URL = Places.home) -> WisprImportResult {
         let dbURL = home.appendingPathComponent("Library/Application Support/Wispr Flow/flow.sqlite")
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             importedWispr = true
@@ -403,11 +405,11 @@ public struct Settings: Codable, Equatable, Sendable {
     }
 
     /// Migrates an older settings file seamlessly when upgrading.
-    public mutating func migrateIfNeeded(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+    public mutating func migrateIfNeeded(home: URL = Places.home) -> Bool {
         migrateIfNeededDetailed(home: home).changed
     }
 
-    public mutating func migrateIfNeededDetailed(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> (changed: Bool, wispr: WisprImportResult?) {
+    public mutating func migrateIfNeededDetailed(home: URL = Places.home) -> (changed: Bool, wispr: WisprImportResult?) {
         var changed = false
         var wisprResult: WisprImportResult?
         let norm = Self.cleanLanguage(language)
@@ -416,6 +418,7 @@ public struct Settings: Codable, Equatable, Sendable {
             // Each step only for files from before it: a model that was chosen since then stays chosen.
             if schemaVersion < 2, SpeechModel.cohere2Nano.supports(language: language) { model = .cohere2Nano }
             if schemaVersion < 3, historyLimit == 20 { historyLimit = 200 }
+            if schemaVersion < 4, unloadAfterMinutes == 60 { unloadAfterMinutes = 0 }
             schemaVersion = Self.currentSchemaVersion
             changed = true
         }
@@ -436,6 +439,7 @@ public struct HistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var voice: Bool?           // the recording is kept
     public var fromEdit: Bool?        // `meant` was not typed in the history: the text was changed where it was pasted
     public var others: Double?        // so many seconds were left out, because they did not sound like the owner
+    public var said: Date?            // when it began: a recording found later belongs to exactly this one
     public var guest: Bool?          // dictated while "Only my voice" was off: maybe not by the owner, so nothing is learned from it
     public init(text: String, seconds: Double, ms: Double, note: String? = nil, heard: String? = nil) {
         self.text = text; self.seconds = seconds; self.ms = ms; self.note = note; self.heard = heard == text ? nil : heard
@@ -449,12 +453,14 @@ public enum History {
     }
     private static let queue = DispatchQueue(label: "whisper-ultra.history", qos: .utility)
     /// In the background, one after the other, so that an older list never overwrites a newer one.
-    public static func save(_ items: [HistoryItem]) { queue.async { write(items) } }
+    /// `then`, still in the background: whether it is on the disk.
+    public static func save(_ items: [HistoryItem], then: (@Sendable (Bool) -> Void)? = nil) { queue.async { let ok = write(items); then?(ok) } }
     public static func flush() { queue.sync {} }
-    private static func write(_ items: [HistoryItem]) {
+    private static func write(_ items: [HistoryItem]) -> Bool {
         do {
             try JSONEncoder().encode(items).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        } catch { Log.write("history: could not save (\(error))") }
+            return true
+        } catch { Log.write("history: could not save (\(error))"); return false }
     }
 }

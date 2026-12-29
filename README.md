@@ -15,15 +15,17 @@ Everything happens on your Mac. No account, no cloud, no subscription, and your 
 - **Whispers.** In a quiet room or a noisy café. The Mac's own microphone is turned all the way up while you talk and put back afterwards.
 - **You can talk right away.** For 2 minutes after a dictation it also has the 0.4 seconds before you pressed the key, so nothing at the start is lost. After a longer break, start talking when the bars light up: usually within 0.1 seconds, now and then 0.3 (the microphone is off in between, so it doesn't listen all day). You can keep it ready longer, or always, in Settings.
 - **Your last word stays whole.** After you let go it listens on until you're really done, so a final "t" or "k" is still there.
-- **Lists write themselves.** Say "grocery list, milk, eggs and bread" and you get bullets. Say "one, call the bank, two, send the invoice" and you get a numbered list.
+- **Lists write themselves.** Say "grocery list, milk, eggs and bread" and you get bullets. Say "one, call the bank, two, send the invoice" and you get a numbered list. Without any such words too: "today I need to finish the slides, call my mom, and go to the gym" is typed as a list, "she was tired, hungry, and cold" stays a sentence. "New line" and "new paragraph" do what they say.
 - **Only your voice.** It gets to know how you sound and leaves out what other people say, so the table next to you doesn't end up in your text. Where music is playing it goes further: it pulls your voice out of the song, so the lyrics stay out too. It keeps getting better with dictations where yours is the only voice. Want a friend to try it? Turn off "Only my voice" in the menu bar or in Settings.
 - **It learns from your edits.** Fix a misheard name right where you dictated it, it gets it right the next time, and a small pop-up tells you what it learned. The moment your cursor leaves the word, it looks. It can tell a mishearing from you changing your mind: "Pemans" → "Pamance" counts, "Monday" → "Tuesday" doesn't (and it tells you that nothing was learned).
 - **It gets better the more you talk.** It notices the names and unusual words you keep saying and listens for them from then on. Nothing to set up, nothing to correct: your own Mac does it in a moment, from your own dictations, and nothing is sent anywhere. Settings shows which words it knows, and one click makes it forget one.
 - **History with a box under every text.** Type what you really meant, press Return, and it tells you what it learned. You can undo it.
 - **Your names, spelled right.** It listens for the names in your dictionary in the sound itself. Misspellings you add, or that it learned from your fixes, are also changed in the finished text.
 - **Say it wrong, fix it out loud.** "Meet at 3, wait no, 4" becomes "Meet at 4". "Scratch that" takes back the last sentence. What you took back stays in the history.
+- **Repeats and false starts are gone.** "I think we should, I think we should wait" becomes "I think we should wait". It can only leave words out, never write new ones, so nothing you didn't say ends up in the text (English for now).
 - **Voice snippets.** Say "insert my email" and it types your address, also in the middle of a sentence (so pick a phrase you never say otherwise).
-- **Spacing and capitals that fit** the sentence you're in, numbers as digits, no "um" and "uh", no "I I think" or a sentence you started twice.
+- **Spacing and capitals that fit** the sentence you're in, numbers and codes as digits, no "um" and "uh", no "I I think" or a sentence you started twice.
+- **Full stops and commas, or not.** Nobody ends a chat message with a full stop. In Settings you can have them left out in chat apps (Signal, WhatsApp, Telegram, Messages, Discord, LINE, WeChat, Viber) or everywhere: "Running late sorry See you at 6:30". Question marks stay, and so do 3.5, 1,000 and example.com.
 - **English or Traditional Chinese (繁體中文).** The whole app, every button and message, in either one. It follows your Mac, or you choose in Settings. And it types what you say in Traditional characters, the way they are written in Taiwan, with Chinese punctuation. 12 more languages work for dictation too.
 - **Moving over?** It picks up your dictionary and snippets from Wispr Flow, Handy and T3 Code (it only reads them and changes nothing there). There's room for 100 words and 100 snippets; if some of yours don't fit, it tells you.
 
@@ -45,7 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/shredcrypt/whisper-ultra/main/scrip
 
 It sits in the menu bar and opens at login (you can switch that off in Settings). Along the way it gets two more small models: one that tells voices apart (13 MB) and one that pulls yours out of music (57 MB).
 
-**To update:** the line at the top of its window is green when you have the latest version. When it turns red, click **Update**, then **Reopen**. Your words, settings and permissions stay.
+**Updates come by themselves** (from version 1.3 on). It looks for a new version every few hours, and puts it in place while you're away from the Mac: three minutes without a key or the mouse, its window closed and nothing being dictated. Your words, settings and permissions stay. Don't want to wait? Open its window: the line at the top is green when you have the latest version, and when it's red, click **Update**, then **Reopen**. You can switch this off in Settings → Advanced → Update by itself.
+
+**Still on 1.2 or older?** Click **Update**, then **Reopen** once (that version can't do it by itself yet). After that you never have to again.
 
 The line above gets a ready-made app from this page and checks that it was signed with this project's own key before it puts it in Applications. Use the line and not a download in the browser: macOS blocks those, because the app isn't registered with Apple (that takes a paid yearly membership).
 
@@ -68,8 +72,9 @@ Quit it and delete the app, `~/Library/Application Support/Whisper Ultra` (your 
 
 ## Your data
 
-- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only things the app downloads are the speech model and the two small voice models, plus a new version when you click Update. When you open its window it also reads the newest version number from this page, so it can tell you in green or red whether yours is the latest. Nothing about you is sent along.
+- Your words, settings and recordings live in `~/Library/Application Support/Whisper Ultra`, readable only by your user account. The only things the app downloads are the speech model and the two small voice models, plus new versions of itself. Every few hours, and when you open its window, it reads the newest version number from this page. Nothing about you is sent along. With "Update by itself" off, it only looks when you open the window.
 - **Recordings are on by default** (so you can play a dictation back, and so your corrections have the real sound next to them). They take about 1 MB a minute and stop at 5 GB. Change the limit, turn them off or delete them all in Settings. The oldest go first; ones you corrected stay.
+- A dictation of more than 20 seconds, or any one while the speech model isn't ready, gets a temporary copy of its sound in the same folder while you speak (also with recordings off, but not in Raw audio mode), so a crash, an empty battery or a shutdown in the middle doesn't eat it. It's deleted as soon as the text is in the history. If the app never got that far, the text shows up in the history at the next start.
 - What it knows about your voice is in two files in that folder: `voice-profile.json` (a list of numbers) and `voice-keys.json` (up to six 3-second samples of you, the clearest ones so far, which it needs to find you in loud music). They never leave your Mac. "Learn my voice again" in Settings clears both. While "Only my voice" is off, nothing is learned from voices or edits (so a friend trying the app doesn't leave their voice or their names behind).
 - The names and words you use often are found on your Mac, in your own saved recordings' text. The list isn't even saved: it's made again each time the app starts. Turn off "Learn the words you use" and it stops. Words you told it to forget stay forgotten.
 - To learn from an edit it looks only at the text box it typed into, for about four minutes, and keeps nothing but the sentence you dictated. It never notes which letters you type. From the keyboard it only picks out Return, Escape and your dictation key.
@@ -134,13 +139,13 @@ Good to know:
 ## How it works
 
 1. **Microphone → clean sound.** 16 kHz, rumble below 80 Hz removed, then quiet speech is lifted by up to 60 dB with a soft limit. There's no noise remover on purpose (they delete the soft consonants of a whisper).
-2. **Speech model.** Cohere Transcribe 2.0 Nano runs on the Mac's Neural Engine through a trimmed, extended copy of [FluidAudio](https://github.com/FluidInference/FluidAudio). Work starts while you're still talking, so there's little left to do when you let go.
+2. **Speech model.** Cohere Transcribe 2.0 Nano runs on the Mac's Neural Engine through a trimmed, extended copy of [FluidAudio](https://github.com/FluidInference/FluidAudio). Work starts while you're still talking, so there's little left to do when you let go. It stays in memory, so it's there every time you press the key. If the Neural Engine isn't ready yet (macOS prepares the model for it after an install or a system update), the processor reads the same model until then. macOS needs about 2.5 GB of free disk space for this; with less, the model starts slowly and takes about 2 GB of memory, and the app tells you so.
 3. **Names.** Wherever a name from your dictionary, or one you use often, could start, the model tries to spell it and its own probabilities decide if it fits the sound. Only a name that fits from start to end is kept.
 4. **Long talks** are cut at pauses, so letting go only reads the last few seconds.
 5. **Voices.** Two small models listen along: one hears who speaks when, the other turns each voice into 256 numbers and compares them with yours. What is surely somebody else is silenced before the speech model reads it.
 6. **Loud places.** When the room itself is loud, a third model ([VoxLock](https://github.com/arbazsiddiqui/voxlock), which I trained further on songs, whispers and laptop microphones) follows your voice while you talk. The speech model hears the original only while you speak, and next to nothing in between. In a quiet place it isn't loaded, and after three quiet dictations its memory is free again.
 7. **Noise.** Unsure text is held back and stays in the history, and a model that gets stuck repeating itself is stopped.
-8. **Writing rules** for numbers, lists, self-corrections, snippets and spacing. Plain code, no chatbot rewriting you (an optional tidy-up by Apple's text model on your Mac is off by default, because it adds a second or two).
+8. **Writing rules** for numbers, lists, self-corrections, snippets and spacing. Plain code, then a small model of its own (14 MB, a few milliseconds) that marks every word as "stays", "goes" or "on a list". No chatbot rewriting you (an optional tidy-up by Apple's text model on your Mac is off by default, because it adds a second or two).
 9. **Paste.** Your clipboard is put back afterwards, and if there was no text box, it tells you.
 
 ## Checks
@@ -167,7 +172,7 @@ curl -fsSL https://raw.githubusercontent.com/shredcrypt/whisper-ultra/main/scrip
 
 **越用越準：** 聽錯名字時，直接在文字裡改掉（換成同音的字），它就會記住，下次寫對。「反映」和「反應」這類常用詞只改那一句（因為在別的句子裡可能是對的）。你也可以先把名字加進設定裡的詞典；兩個字的名字要再加上常被聽成什麼（因為同音的詞太多）。它也會越來越熟悉你的聲音。這些都只留在你的 Mac 上。
 
-**更新：** 視窗最上面顯示綠色，就是最新版本。變成紅色時，按「更新」，再按「重新打開」。
+**更新：** 從 1.3 版開始會自動更新：每隔幾小時檢查一次，並在你沒有使用 Mac 時換成新版（可以在設定的「進階」裡關掉「自動更新」）。不想等的話，打開視窗：最上面顯示綠色，就是最新版本；變成紅色時，按「更新」，再按「重新打開」。如果你還在用 1.2 或更舊的版本，請先這樣手動更新一次。
 
 **你的錄音和資料：** 錄音預設會存在你的 Mac 上（方便你重聽，改錯字時也能對照聲音），每分鐘約 1 MB，最多 5 GB。你可以在設定裡更改上限、關掉或全部刪除。你的字詞、設定和錄音都放在 `~/Library/Application Support/Whisper Ultra`，不會傳到任何地方。
 

@@ -2,7 +2,7 @@ import AppKit
 import WhisperUltraKit
 import SwiftUI
 
-/// Looks when the window is opened or clicked, never in the background.
+/// Looks when the window is opened or clicked. A copy from the releases also looks every few hours and updates itself while nobody is at the Mac.
 @MainActor @Observable final class VersionCheck {
     static let running = Bundle.main.infoDictionary.flatMap { d in
         (d["CFBundleShortVersionString"] as? String).map { Version.Info(number: $0, build: d["CFBundleVersion"] as? String ?? "") }
@@ -49,15 +49,25 @@ import SwiftUI
         }
         do { try p.run() } catch { Log.write("version: update could not start: \(error)"); state = .failed("") }
     }
-    /// Waits until this copy has closed, then opens the one in Applications with its window.
-    func reopen() {
-        do { try Self.reopener(pid: getpid(), app: Self.bundle.path).run() }
+    /// Called once a minute. `away`: nobody is using the Mac, and nothing would be lost if the app closed now.
+    func tick(on: Bool, away: @autoclosure () -> Bool) {
+        guard Self.isRelease, on else { return }
+        switch Version.next(state, asked: Date().timeIntervalSince(askedAt), away: away) {
+        case .wait: break
+        case .look: look()
+        case .update: Log.write("version: updating by itself"); update()
+        case .reopen: Log.write("version: starting the new one"); reopen(window: false)
+        }
+    }
+    /// Waits until this copy has closed, then opens the one in Applications, with its window when a person asked for it.
+    func reopen(window: Bool = true) {
+        do { try Self.reopener(pid: getpid(), app: Self.bundle.path, window: window).run() }
         catch { Log.write("version: reopening failed: \(error.localizedDescription)"); return }
         NSApp.terminate(nil)
     }
-    static func reopener(pid: Int32, app: String) -> Process {
+    static func reopener(pid: Int32, app: String, window: Bool = true) -> Process {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$2\" --args --show", "sh", String(pid), app]
+        p.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; shift; exec /usr/bin/open \"$@\"", "sh", String(pid), app] + (window ? ["--args", "--show"] : [])
         return p
     }
 }
