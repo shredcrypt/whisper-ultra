@@ -13,6 +13,7 @@ run rules-rest .build/release/WhisperUltraCheck rules rest
 run learning .build/release/WhisperUltraCheck learn
 run voice-2 .build/release/WhisperUltraCheck voice 2
 run chinese .build/release/WhisperUltraCheck chinese
+run languages .build/release/WhisperUltraCheck languages
 run texts .build/release/WhisperUltraCheck texts Sources
 run paste .build/release/WhisperUltra --check-paste
 run history .build/release/WhisperUltra --check-history

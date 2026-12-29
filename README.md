@@ -27,6 +27,7 @@ Everything happens on your Mac. No account, no cloud, no subscription, and your 
 - **Spacing and capitals that fit** the sentence you're in, numbers and codes as digits, no "um" and "uh", no "I I think" or a sentence you started twice.
 - **Full stops and commas, or not.** Nobody ends a chat message with a full stop. In Settings you can have them left out in chat apps (Signal, WhatsApp, Telegram, Messages, Discord, LINE, WeChat, Viber) or everywhere: "Running late sorry See you at 6:30". Question marks stay, and so do 3.5, 1,000 and example.com.
 - **English or Traditional Chinese (繁體中文).** The whole app, every button and message, in either one. It follows your Mac, or you choose in Settings. And it types what you say in Traditional characters, the way they are written in Taiwan, with Chinese punctuation. 12 more languages work for dictation too.
+- **Speak more than one language?** Tick them in Settings ("Languages you switch between") and just talk: it hears which one it is and never takes you for a third. One language per sentence works best (when you change in the middle of one, a few words can get lost).
 - **Moving over?** It picks up your dictionary and snippets from Wispr Flow, Handy and T3 Code (it only reads them and changes nothing there). There's room for 100 words and 100 snippets; if some of yours don't fit, it tells you.
 
 ![History with a correction box under every text](docs/history.png)

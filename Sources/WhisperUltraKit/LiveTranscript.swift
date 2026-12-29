@@ -35,6 +35,7 @@ public final class LiveTranscript {
     private let recognizer: SpeechEngine.Recognizer
     private let sound: SoundBuffer
     private let language: String
+    private let among: [CohereAsrConfig.Language]       // only these are heard; empty: `language` counts
     private let traditional: Bool               // Chinese with the characters of Taiwan and Hong Kong
     private let cleanMode: Bool
     // Parakeet sliding-window state
@@ -47,6 +48,7 @@ public final class LiveTranscript {
     // Japanese and Chinese are written without spaces. Known at once when the language is chosen; with "Automatic" it is
     // seen in the first finished stretch.
     private var spaceless: Bool?
+    private let mayChange: Bool                 // somebody may go on in Chinese after an English beginning
     /// Names to listen for. May arrive while the recording runs.
     public var hints: CohereHints?
 
@@ -55,14 +57,18 @@ public final class LiveTranscript {
     public private(set) var passes = 0
     public private(set) var secondLooks = 0
 
-    public init(recognizer: SpeechEngine.Recognizer, sound: SoundBuffer, language: String = "en", cleanMode: Bool = true, hints: CohereHints? = nil) {
+    public init(recognizer: SpeechEngine.Recognizer, sound: SoundBuffer, language: String = "en", among: [String] = [], cleanMode: Bool = true, hints: CohereHints? = nil) {
         self.recognizer = recognizer
         self.hints = hints
         self.sound = sound
-        self.language = Settings.normalizeLanguage(language)
-        traditional = Chinese.wantsTraditional(language)
+        let spoken = among.compactMap { CohereAsrConfig.Language(rawValue: Settings.normalizeLanguage($0)) }
+        self.among = spoken
+        self.language = spoken.isEmpty ? Settings.normalizeLanguage(language) : spoken.count == 1 ? spoken[0].rawValue : "auto"
+        traditional = Chinese.wantsTraditional(language, among: among)
         self.cleanMode = cleanMode
-        spaceless = ["ja", "zh"].contains(self.language) ? true : (self.language == "auto" ? nil : false)
+        spaceless = ["ja", "zh"].contains(self.language) || (!spoken.isEmpty && spoken.allSatisfy(\.writesWithoutSpaces)) ? true
+            : self.language == "auto" && (spoken.isEmpty || spoken.contains(where: \.writesWithoutSpaces)) ? nil : false
+        mayChange = spaceless == nil
     }
 
     /// Convenience init for direct FastTdt tests.
@@ -138,12 +144,12 @@ public final class LiveTranscript {
                 }
                 let res = try CoherePipeline.transcribeWindowSync(
                     audio: x, models: models, language: cohereLang, transcriptMode: mode,
-                    mel: mel, computeConfidences: true, hints: hints, aborted: aborted)
+                    mel: mel, computeConfidences: true, hints: hints, among: languages(models), aborted: aborted)
                 winTokens = res.tokenIds
                 winConfs = res.confidences
                 if isCompleted { cohereFrozen[range] = (winTokens, winConfs, silent) }
             }
-            if spaceless == nil, isCompleted {
+            if spaceless == nil ? isCompleted : mayChange && spaceless == false && ranges.count > 1 {
                 let first = CoherePipeline.detokenizeWords(winTokens, confidences: winConfs, vocabulary: models.vocabulary)
                 if !first.isEmpty {
                     spaceless = Self.isSpaceless(first.map(\.text).joined())
@@ -183,6 +189,15 @@ public final class LiveTranscript {
         trace?(String(format: "cohere 0–%.1f (%d win): ", Double(end) / Double(Self.rate), ranges.count) + words.map(\.text).joined(separator: " "))
         return words
     }
+
+    /// Made once for every choice of languages. Speech thread only.
+    private func languages(_ models: CoherePipeline.LoadedModels) -> CohereLanguages? {
+        guard !among.isEmpty else { return nil }
+        if let l = Self.lastLanguages, l.languages == among { return l }
+        let l = CohereLanguages(among, vocabulary: models.vocabulary); Self.lastLanguages = l
+        return l
+    }
+    nonisolated(unsafe) private static var lastLanguages: CohereLanguages?
 
     /// Where two overlapping stretches say the same, when capitals or punctuation differ ("apples. Number two" and "apples, number two").
     /// Letters are compared, because the same word is cut into other pieces when it begins with a capital.
@@ -474,12 +489,14 @@ public final class LiveTranscript {
     }
     /// Café chatter and hiss sometimes come out as a stray word or two, or as a scrap of another language. Real speech is
     /// almost always surer than that. The confidence floor applies at ANY length so long background chatter is never typed.
-    public static func isNoise(_ words: [Word], language: String, known custom: Set<String> = []) -> Bool {
+    /// `among`: the languages that are spoken here, when there is more than one.
+    public static func isNoise(_ words: [Word], language: String, among: [String] = [], known custom: Set<String> = []) -> Bool {
         guard !words.isEmpty else { return false }
         let mean = words.map(\.confidence).reduce(0, +) / Float(words.count)
         if mean < (words.count <= 3 ? 0.55 : 0.48) { return true }
         if mean < 0.7, repeats(words) { return true }
-        guard words.count <= 10, Settings.normalizeLanguage(language) == "en", mean < 0.90 else { return false }
+        let spoken = Set((among.isEmpty ? [language] : among).map(Settings.normalizeLanguage))
+        guard words.count <= 10, spoken.contains("en"), mean < 0.90, !words.contains(where: { $0.text.contains(where: isSpaceless) }) else { return false }
         let known = words.filter {
             let bare = $0.text.trimmingCharacters(in: .punctuationCharacters)
             return EnglishWords.contains(bare) || custom.contains(bare.lowercased())
@@ -489,6 +506,6 @@ public final class LiveTranscript {
         guess.languageConstraints = [.english, .french, .spanish, .italian, .portuguese, .german, .dutch]
         guess.processString(words.map(\.text).joined(separator: " "))
         let best = guess.languageHypotheses(withMaximum: 1).first
-        return best.map { $0.key != .english && $0.value > 0.8 } ?? false
+        return best.map { !spoken.contains($0.key.rawValue) && $0.value > 0.8 } ?? false
     }
 }

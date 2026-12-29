@@ -1997,6 +1997,7 @@ public actor CoherePipeline {
 
     /// Synchronous single-window decode for dedicated real-time threads (no actor hop),
     /// returning per-token softmax confidence and checking `aborted` before every step.
+    /// `among`: only these languages are heard, and `language` is not looked at.
     public static func transcribeWindowSync(
         audio: [Float],
         models: LoadedModels,
@@ -2005,9 +2006,12 @@ public actor CoherePipeline {
         mel: CohereMelSpectrogram = CohereMelSpectrogram(),
         computeConfidences: Bool = true,
         hints: CohereHints? = nil,
+        among: CohereLanguages? = nil,
         aborted: () -> Bool = { false }
     ) throws -> SyncWindowResult {
         if aborted() { throw CancellationError() }
+        let among = among.flatMap { $0.languages.isEmpty || !models.model.detectsLanguage ? nil : $0 }
+        let language = among.map { $0.languages[0] } ?? language
         let settings = try WindowSettings(
             models: models, language: language, transcriptMode: transcriptMode,
             maxNewTokens: nil, repetitionPenalty: nil, noRepeatNgram: nil)
@@ -2027,25 +2031,41 @@ public actor CoherePipeline {
         let encoderSecs = CFAbsoluteTimeGetCurrent() - enc0
         if aborted() { throw CancellationError() }
         let dec0 = CFAbsoluteTimeGetCurrent()
-        let decoded = try autoreleasepool {
-            try decodeWindow(
-                encoderHidden: encoded.hidden,
-                encoderValidFrames: encoded.encoderValidFrames,
-                prompt: settings.prompt,
-                maxNewTokens: settings.budget,
-                repetitionPenalty: settings.repetitionPenalty,
-                noRepeatNgram: settings.noRepeatNgram,
-                decoder: models.decoder,
-                numLayers: models.numDecoderLayers,
-                kvHeads: models.numKVHeads,
-                headDim: models.headDim,
-                cacheLength: models.cacheLength,
-                cacheDType: models.cacheDataType,
-                useStaticSelfMask: models.decoderVariant.usesStaticSelfMask,
-                crossKV: models.crossKV,
-                computeConfidences: computeConfidences,
-                hints: hints,
-                aborted: aborted)
+        func decode(_ prompt: [Int], _ hints: CohereHints?, choosing: ((CohereAsrConfig.Language, CohereAsrConfig.Language?) -> Void)? = nil) throws -> DecodeOutput {
+            try autoreleasepool {
+                try decodeWindow(
+                    encoderHidden: encoded.hidden,
+                    encoderValidFrames: encoded.encoderValidFrames,
+                    prompt: prompt,
+                    maxNewTokens: settings.budget,
+                    repetitionPenalty: settings.repetitionPenalty,
+                    noRepeatNgram: settings.noRepeatNgram,
+                    decoder: models.decoder,
+                    numLayers: models.numDecoderLayers,
+                    kvHeads: models.numKVHeads,
+                    headDim: models.headDim,
+                    cacheLength: models.cacheLength,
+                    cacheDType: models.cacheDataType,
+                    useStaticSelfMask: models.decoderVariant.usesStaticSelfMask,
+                    crossKV: models.crossKV,
+                    computeConfidences: computeConfidences || among != nil,
+                    hints: hints,
+                    among: among,
+                    choosing: choosing,
+                    aborted: aborted)
+            }
+        }
+        var decoded: DecodeOutput
+        if let among, among.languages.count > 1 {
+            var close: CohereAsrConfig.Language?
+            decoded = try decode(settings.prompt, hints) { close = $1 }
+            if let close {
+                let other = try decode(try models.model.promptSequence(language: close, mode: transcriptMode), close.writesWithoutSpaces ? nil : hints)
+                func read(_ d: DecodeOutput) -> (String, [Float]) { (convertTokensToText(d.tokens, vocabulary: models.vocabulary), d.confidences) }
+                if CohereLanguages.isBetter(read(other), than: read(decoded)) { decoded = other }
+            }
+        } else {
+            decoded = try decode(settings.prompt, language?.writesWithoutSpaces == true ? nil : hints)
         }
         let decoderSecs = CFAbsoluteTimeGetCurrent() - dec0
         let text = convertTokensToText(decoded.tokens, vocabulary: models.vocabulary)
@@ -2188,8 +2208,12 @@ public actor CoherePipeline {
         crossKV: MLModel?,
         computeConfidences: Bool = false,
         hints: CohereHints? = nil,
+        among: CohereLanguages? = nil,
+        choosing: ((CohereAsrConfig.Language, CohereAsrConfig.Language?) -> Void)? = nil,
         aborted: () -> Bool = { false }
     ) throws -> DecodeOutput {
+        // `choosing`: the last piece of the prompt, the language, is still open, and this is told which one it became.
+        var prompt = prompt, hints = hints
         let cacheShape: [NSNumber] = [
             1,
             NSNumber(value: kvHeads),
@@ -2421,6 +2445,16 @@ public actor CoherePipeline {
                         vCaches[i] = vOut
                     }
                 }
+                if step == prompt.count - 2, let among, let choosing {
+                    guard let logits = out.featureValue(for: "logits")?.multiArrayValue else {
+                        throw CohereAsrError.decodingFailed("Decoder output missing 'logits'")
+                    }
+                    Self.copyLogitsFloat32(logits, into: &logitBuf)
+                    let (language, close) = among.choice(logitBuf)
+                    prompt[prompt.count - 1] = language.tokenId
+                    if language.writesWithoutSpaces { hints = nil }
+                    choosing(language, close)
+                }
                 if step < prompt.count - 1 {
                     // Prompt-feeding step: output logits are discarded and the next input is forced.
                     return (prompt[step + 1], 1)
@@ -2434,7 +2468,8 @@ public actor CoherePipeline {
                     // vDSP call (and tie / NaN behaviour) as the penalty path.
                     let count = logits.count
                     let ptr = logits.dataPointer.bindMemory(to: Float.self, capacity: count)
-                    let (idx, maxV) = Self.argmaxWithValue(ptr, count: count)
+                    var (idx, maxV) = Self.argmaxWithValue(ptr, count: count)
+                    if let among, idx < among.banned.count, among.banned[idx], let other = among.best(ptr, count: count) { (idx, maxV) = other }
                     let conf = computeConfidences || hints != nil ? Self.softmaxMaxProb(ptr, count: count, maxVal: maxV, scratch: &probScratch) : 1
                     return (idx, conf)
                 }
@@ -2443,7 +2478,9 @@ public actor CoherePipeline {
                 Self.applyNoRepeatNgram(&logitBuf, history: allTokens, n: noRepeatNgram)
                 let (idx, maxV) = logitBuf.withUnsafeBufferPointer { buf -> (Int, Float) in
                     guard let base = buf.baseAddress else { return (0, 0) }
-                    return Self.argmaxWithValue(base, count: buf.count)
+                    let own = Self.argmaxWithValue(base, count: buf.count)
+                    guard let among, own.0 < among.banned.count, among.banned[own.0] else { return own }
+                    return among.best(base, count: buf.count) ?? own
                 }
                 let conf: Float = computeConfidences || hints != nil ? logitBuf.withUnsafeBufferPointer { buf in
                     guard let base = buf.baseAddress else { return 1 }

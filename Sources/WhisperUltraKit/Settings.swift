@@ -84,6 +84,7 @@ public struct Settings: Codable, Equatable, Sendable {
     // Transcription
     public var model = SpeechModel.cohere2Nano
     public var language = "en"
+    public var languages: [String] = []        // with "Automatic": only these are heard. Empty: any
     public var dictionary: [DictionaryEntry] = []
     public var snippets: [SnippetEntry] = []
     public var smartEdits = true
@@ -151,6 +152,19 @@ public struct Settings: Codable, Equatable, Sendable {
     public init() {}
     public var recordingsBytes: Int { recordingsGB * 1_000_000_000 }
 
+    /// The languages to choose between, when there is a choice. Only Cohere 2.0 Nano can be told.
+    public var among: [String] { language == "auto" && model == .cohere2Nano ? languages : [] }
+    /// Ticked or taken off in Settings. Whoever ticks one wants it used, so "Automatic" is chosen with it. Chinese is written in one way.
+    public mutating func speak(_ l: String, _ on: Bool) {
+        languages.removeAll { $0 == l || (on && l.hasPrefix("zh") && $0.hasPrefix("zh")) }
+        if on { languages.append(l); language = "auto" }
+    }
+    static func cleanLanguages(_ raw: [String]) -> [String] {
+        var out: [String] = []
+        for l in raw.map(cleanLanguage) where l != "auto" && SpeechModel.cohere2Nano.supports(language: l) && !out.contains(where: { $0 == l || ($0.hasPrefix("zh") && l.hasPrefix("zh")) }) { out.append(l) }
+        return out
+    }
+
     public static func normalizeLanguage(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.isEmpty || trimmed == "auto" { return "auto" }
@@ -174,7 +188,7 @@ public struct Settings: Codable, Equatable, Sendable {
         func get<T: Decodable>(_ k: CodingKeys, _ fallback: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: k)) ?? nil) ?? fallback }
         schemaVersion = get(.schemaVersion, 1)
         model = get(.model, d.model)
-        language = Self.cleanLanguage(get(.language, d.language)); appLanguage = get(.appLanguage, d.appLanguage)
+        language = Self.cleanLanguage(get(.language, d.language)); languages = Self.cleanLanguages(get(.languages, d.languages)); appLanguage = get(.appLanguage, d.appLanguage)
         learnWords = get(.learnWords, d.learnWords); notMyWords = get(.notMyWords, d.notMyWords)
         dictionary = get(.dictionary, d.dictionary)
         snippets = get(.snippets, d.snippets)

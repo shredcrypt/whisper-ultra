@@ -479,6 +479,9 @@ import SwiftUI
         app.history = items; app.voiceUsage.count = 214; app.voiceUsage.corrected = 9; app.voiceUsage.bytes = 61_000_000
         for dark in [true, false] { shot("history-\(dark ? "dark" : "light")", HistoryView(app: app), CGSize(width: 620, height: 620), dark: dark, back: Color(white: dark ? 0.12 : 0.97)) }
         shot("settings", SettingsView(app: app), CGSize(width: 620, height: 1420), dark: true, back: Color(white: 0.12))
+        app.settings.speak("en", true); app.settings.speak("zh-hant", true)
+        shot("languages", VStack { SettingsView(app: app); SettingsView(app: app).languageTicks }, CGSize(width: 620, height: 640), dark: true, back: Color(white: 0.12))
+        app.settings.languages = []; app.settings.language = "en"
         for (i, s) in [Version.State.latest("1.1"), .reopen, .outdated(have: "1.1", new: "1.2"), .unknown(have: "1.1", why: "no internet"), .checking, .updating, .failed("")].enumerated() {
             app.version.state = s
             for dark in [true, false] { shot("version-\(i)-\(dark ? "dark" : "light")", MainView(app: app), CGSize(width: 620, height: 480), dark: dark, back: Color(white: dark ? 0.12 : 0.95)) }

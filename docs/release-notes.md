@@ -1,6 +1,8 @@
-Hey y'all, this version cleans up what you say as you say it, and from now on it keeps itself up to date.
+Hey y'all, this version knows which languages you speak, so your English doesn't come out as German or French anymore.
 
-**Already have it?** Open its window, click **Update**, then **Reopen**. This is the last time you have to (1.2 can't update by itself yet).
+**Already have 1.3?** Do nothing: it updates by itself while you're away from the Mac. Want it now? Open its window and click **Update**.
+
+**Still on 1.2 or older?** Open its window, click **Update**, then **Reopen**.
 
 **New here?** Open Terminal, paste this line, press Return.
 
@@ -12,9 +14,6 @@ You need a Mac with Apple Silicon and macOS 26 or newer. (Use the line and not t
 
 **New**
 
-- **Updates by itself.** It gets new versions and starts them while you're away from the Mac. Your words, settings and permissions stay. You can switch it off in Settings.
-- **Repeats, false starts and words you take back are gone.** "I think we should, I think we should wait" becomes "I think we should wait". It only leaves words out, never adds any (English for now).
-- **More lists write themselves**, also without saying "list" or "one, two".
-- **Full stops and commas, or not.** Leave them out in chat apps, or everywhere.
-- **Fixed:** two rare crashes when you corrected yourself out loud, and very long dictations that got slow.
-- **iPhone, for people who build it themselves:** a keyboard that only listens. It's in the `ios` folder.
+- **Tick the languages you speak.** Settings, "Languages you switch between": tick English and Chinese (Traditional), for example, and it only chooses between those two. Just talk, there's nothing to switch.
+- **It's as fast as before.** It tells the languages apart while it's already listening, and only looks twice when it isn't sure.
+- One sentence in one language works best (when you change language in the middle of a sentence, a few words can get lost).

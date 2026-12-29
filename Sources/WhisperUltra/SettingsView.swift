@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage("advanced") private var advanced = false
     @Kept private var newWords = ""
     @Kept private var wordsError: String?
+    @Kept private var choosingLanguages = false
     @Kept private var aliasFor: String?
     @Kept private var alias = ""
     @Kept private var newTrigger = ""
@@ -46,6 +47,7 @@ struct SettingsView: View {
                 Row(L("Language you speak")) {
                     Picker(L("Language you speak"), selection: $app.settings.language) { ForEach(Self.languages, id: \.0) { Text(L($0.1)).tag($0.0) } }.fixedSize()
                 }
+                if app.settings.model == .cohere2Nano { spokenLanguages }
                 if !app.settings.model.supports(language: app.settings.language) {
                     let rec: SpeechModel = SpeechModel.cohere2Nano.supports(language: app.settings.language) ? .cohere2Nano : .v3
                     Row(L("{1} doesn't support this language", app.settings.model.label), L("{1} supports it on this Mac.", rec.label)) {
@@ -103,13 +105,35 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Languages
+
+    /// For somebody who speaks more than one: "Automatic" chooses between these only.
+    private var spokenLanguages: some View {
+        let on = app.settings.languages
+        return Row(L("Languages you switch between"), !on.isEmpty && app.settings.language != "auto"
+            ? L("Not used now. Set “Language you speak” to Automatic to use them.")
+            : L("Speak more than one? Tick them, and it won't take you for any other.")) {
+            Button(on.isEmpty ? L("Choose…") : Self.spoken.filter { on.contains($0.0) }.map { L($0.1) }.joined(separator: L(", "))) { choosingLanguages = true }
+                .popover(isPresented: $choosingLanguages) { languageTicks }
+        }
+    }
+    private static let spoken = languages.filter { $0.0 != "auto" && SpeechModel.cohere2Nano.supports(language: $0.0) }
+    var languageTicks: some View {
+        LazyVGrid(columns: [GridItem(.fixed(170), alignment: .leading), GridItem(.fixed(170), alignment: .leading)], alignment: .leading, spacing: 8) {
+            ForEach(Self.spoken, id: \.0) { l in
+                Toggle(L(l.1), isOn: .init(get: { app.settings.languages.contains(l.0) }, set: { app.settings.speak(l.0, $0) })).toggleStyle(.checkbox)
+            }
+        }
+        .padding(16)
+    }
+
     // MARK: Dictionary
 
     private var dictionary: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("Your dictionary"))
-                Text(L("Names and terms to spell your way. Click a word to add how it gets misheard.") + (app.settings.language.hasPrefix("zh") ? sentenceGap + L("Chinese names with two characters need that, because too many words sound like them. Fixing one in your text does it too.") : "")).font(.callout).foregroundStyle(.secondary)
+                Text(L("Names and terms to spell your way. Click a word to add how it gets misheard.") + (([app.settings.language] + app.settings.among).contains { $0.hasPrefix("zh") } ? sentenceGap + L("Chinese names with two characters need that, because too many words sound like them. Fixing one in your text does it too.") : "")).font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 TextField(L("Add words"), text: $newWords, prompt: Text(L("Add words, separated by commas"))).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(addWords).onChange(of: newWords) { if !Settings.typedWords(newWords).contains(where: { $0.count > 50 }) { wordsError = nil } }

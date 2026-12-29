@@ -780,6 +780,7 @@ case "mic":
         m.stop(); usleep(round == 3 ? 6_000_000 : 400_000)
     }
     exit(0)
+case "languages": try LanguageCheck.run(args.count > 2 ? args[2] : nil)
 case "learn": LearnCheck.run()
 case "chinese": ChineseCheck.run()
 case "characters": ChineseCheck.measure(CommandLine.arguments[2])

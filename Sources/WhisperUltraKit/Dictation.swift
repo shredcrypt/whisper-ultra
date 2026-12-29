@@ -79,7 +79,7 @@ public final class Dictation: @unchecked Sendable {
         var stamp = 0.0, delay = Double.infinity    // of the newest sound, and the shortest time any of it took to get here
         /// The Mac was stuck for a moment: what was said before the finger came up is still on its way.
         func isBehind(_ released: Double) -> Bool { gotSound && stamp + delay < released }
-        var polish: Polish, language: String, cleanMode: Bool
+        var polish: Polish, language: String, among: [String], cleanMode: Bool
         var cutOff: String?                         // why it ended before the person did
         let kept = Atomic<Int>(0)                   // so much of its sound went to `keepSound`
         let isOut = Atomic<Bool>(false)             // its text, or that there is none, was told: its sound is not needed any more
@@ -96,8 +96,8 @@ public final class Dictation: @unchecked Sendable {
             guard new != old else { return }
             if SoundBuffer.apart(new, old) > 2400 { sound.muted = new }
         }
-        init(pressed: Double, polish: Polish, language: String, cleanMode: Bool, test: Bool, raw: Bool) {
-            self.raw = raw; self.pressed = pressed; self.polish = polish; self.language = language; self.cleanMode = cleanMode; self.test = test
+        init(pressed: Double, polish: Polish, language: String, among: [String], cleanMode: Bool, test: Bool, raw: Bool) {
+            self.raw = raw; self.pressed = pressed; self.polish = polish; self.language = language; self.among = among; self.cleanMode = cleanMode; self.test = test
         }
         func updateFloorAndPeak() {
             guard !recentLevels.isEmpty else { return }
@@ -299,7 +299,7 @@ public final class Dictation: @unchecked Sendable {
 
     private func begin(_ t: Double, test: Bool) {
         if settings.smartEdits || settings.lists { DispatchQueue.global(qos: .utility).async { Tidy.shared.open() } }
-        let s = Session(pressed: t, polish: polish, language: settings.language, cleanMode: settings.removeFillers, test: test, raw: settings.rawAudio)
+        let s = Session(pressed: t, polish: polish, language: settings.language, among: settings.among, cleanMode: settings.removeFillers, test: test, raw: settings.rawAudio)
         s.own = own
         session = s; isAway = false
         isActive.store(true, ordering: .relaxed)
@@ -495,13 +495,13 @@ public final class Dictation: @unchecked Sendable {
     private func transcript(_ s: Session, _ set: Settings, _ screen: [String], clean: Bool) -> LiveTranscript? {
         if clean, let f = s.filter {
             if s.filtered == nil, let r = engine.recognizer {
-                s.filtered = LiveTranscript(recognizer: r, sound: f.clean, language: s.language, cleanMode: s.cleanMode)
+                s.filtered = LiveTranscript(recognizer: r, sound: f.clean, language: s.language, among: s.among, cleanMode: s.cleanMode)
             }
             s.filtered?.hints = engine.hints(set, screen: screen, own: s.own)
             return s.filtered
         }
         if s.transcript == nil, let r = engine.recognizer {
-            s.transcript = LiveTranscript(recognizer: r, sound: s.sound, language: s.language, cleanMode: s.cleanMode)
+            s.transcript = LiveTranscript(recognizer: r, sound: s.sound, language: s.language, among: s.among, cleanMode: s.cleanMode)
         }
         s.transcript?.hints = engine.hints(set, screen: screen, own: s.own)
         return s.transcript
@@ -596,7 +596,7 @@ public final class Dictation: @unchecked Sendable {
             let drowned = clean && VoiceFilter.isDrowned(share: share, spoken: s.filter!.spoken, words: words.count, sure: sure)
             var others = s.sound.muted.isEmpty ? 0 : verdict?.otherSeconds ?? 0
             if let verdict, verdict.onlyOthers { others = verdict.otherSeconds }
-            var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, known: known)
+            var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, among: set.among, known: known)
             // Under loud music the model guesses. What it is not sure of is mostly wrong there, and better shown than typed.
             if set.silenceFilter, clean, share < VoiceFilter.soft, sure < VoiceFilter.sure { unsure = true }
             // Nothing of the owner is left: then all of it is shown, but not typed.
@@ -643,7 +643,7 @@ public final class Dictation: @unchecked Sendable {
                 if engine.recognizer == nil, SpeechEngine.isDownloaded(set.model) { engine.load(set) }
                 guard let r = engine.recognizer else { done(nil); return }
                 let b = SoundBuffer(); b.append(sound)
-                let t = LiveTranscript(recognizer: r, sound: b, language: set.language, cleanMode: set.removeFillers, hints: engine.hints(set, own: own))
+                let t = LiveTranscript(recognizer: r, sound: b, language: set.language, among: set.among, cleanMode: set.removeFillers, hints: engine.hints(set, own: own))
                 // Somebody who starts to talk does not wait for this.
                 guard let words = try? t.pass(to: b.count, final: true, aborted: { self.isActive.load(ordering: .relaxed) }) else { done(nil); return }
                 engine.markUsed()
@@ -701,7 +701,7 @@ public final class Dictation: @unchecked Sendable {
                         while at < n {
                             let b = try KeptSounds.read(one, at, min(n, at + part)), end = at + b.count < n ? KeptSounds.cut(b) : b.count
                             guard end > 0 else { break }
-                            let t = LiveTranscript(recognizer: r, sound: b, language: set.language, cleanMode: set.removeFillers, hints: engine.hints(set, own: own)), from = Double(at) / 16_000
+                            let t = LiveTranscript(recognizer: r, sound: b, language: set.language, among: set.among, cleanMode: set.removeFillers, hints: engine.hints(set, own: own)), from = Double(at) / 16_000
                             words += try t.pass(to: end, final: true, aborted: aborted).map { .init(text: $0.text, start: $0.start + from, end: $0.end + from, confidence: $0.confidence) }
                             at += end
                         }
@@ -713,7 +713,7 @@ public final class Dictation: @unchecked Sendable {
                         var x = Result(text: list ?? plain, seconds: Double(n) / 16_000, words: words.count, releasedAt: now, readyAt: now, reused: false, sound: [], heard: asSaid ? nil : pol.takenBack(words))
                         if list != nil { x.oneLine = plain }
                         let known = Set(set.dictionary.flatMap { [$0.term] + $0.aliases }.flatMap { $0.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) })
-                        var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, known: known)
+                        var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, among: set.among, known: known)
                         if x.text.isEmpty, let all = x.heard { x.text = all; x.heard = nil; unsure = true }      // all of it was taken back out loud
                         x.said = one.date
                         // No space for the text: the sound stays, and that was not its fault.

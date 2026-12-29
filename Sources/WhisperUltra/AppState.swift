@@ -417,7 +417,7 @@ typealias Settings = WhisperUltraKit.Settings
         let s = settings, before = tidying, id = UUID()
         cleaning[id] = r
         tidying = Task {
-            let better = await Cleanup.run(r.text, s).map { Chinese.written($0, traditional: Chinese.wantsTraditional(s.language)) }
+            let better = await Cleanup.run(r.text, s).map { Chinese.written($0, traditional: Chinese.wantsTraditional(s.language, among: s.among)) }
             await before?.value             // in the order they were said
             let fail = s.translate && !s.cleanup
                 ? later("Translation did not work this time, so this is the text as it was heard.")

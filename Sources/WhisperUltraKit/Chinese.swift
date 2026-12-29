@@ -11,8 +11,9 @@ public enum Chinese {
     private static func isWideMark(_ c: Character) -> Bool { "，。？！：；、「」『』（）《》…".contains(c) }
 
     /// Which characters are wanted: chosen in Settings, or with "Automatic" what this Mac is set to.
-    public static func wantsTraditional(_ language: String, mac: [String] = Locale.preferredLanguages) -> Bool {
-        switch Settings.cleanLanguage(language) {
+    public static func wantsTraditional(_ language: String, among: [String] = [], mac: [String] = Locale.preferredLanguages) -> Bool {
+        if let chosen = among.map(Settings.cleanLanguage).first(where: { $0.hasPrefix("zh") }) { return chosen == "zh-hant" }
+        return switch Settings.cleanLanguage(language) {
         case "zh-hant": true
         case "auto": AppLanguage.showsChinese || mac.first { $0.lowercased().hasPrefix("zh") || $0.lowercased().hasPrefix("yue") }.map(AppLanguage.isTraditional) == true
         default: false
