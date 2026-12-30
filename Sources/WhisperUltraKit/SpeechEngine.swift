@@ -259,6 +259,10 @@ public final class SpeechEngine: @unchecked Sendable {
             // Somebody may be talking already. The processor needs no warming up.
             if onProcessor { state = .ready; markUsed() } else { warm() }
             let first = nowMs() - t2
+            #if !os(iOS)
+            // Clear the per-model ANE crash-loop guard for full Cohere 2.0 only after the first warm-up pass finishes cleanly.
+            if s.hardware == .auto, !onProcessor, s.model == .cohere2 { NeuralEngine.proven(s.model) }
+            #endif
             Log.write(String(format: "model: %@ ready in %.0f ms%@, first pass %.0f ms, memory %.0f MB", s.model.rawValue, t2 - t, onProcessor ? " on the processor" : "", first, Memory.footprintMB()))
             state = .ready
             DispatchQueue.global(qos: .background).async { Self.removeFresh() }
@@ -309,14 +313,13 @@ public final class SpeechEngine: @unchecked Sendable {
                 onProcessor = true
                 return try Self.open(m, .cpuOnly)
             }
-            // Quietly persist the per-model ANE rest marker BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash cannot crash-loop on relaunch.
-            // On success, NeuralEngine.proven(m) clears it silently without logging a false failure; on throw, the catch block logs the fallback once.
+            // Quietly persist the per-model ANE rest marker BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash during load or warm-up cannot crash-loop on relaunch.
+            // load(_:) clears it via NeuralEngine.proven(m) only after warm() completes cleanly; on throw here, the catch block logs the fallback once.
             NeuralEngine.beginAttempt(for: m)
             if let fast: Recognizer = autoreleasepool(invoking: {
                 do {
                     let r = try Self.open(m, .cpuAndNeuralEngine)
                     onProcessor = false
-                    NeuralEngine.proven(m)
                     return r
                 } catch {
                     Log.write("model: cohere2 Neural Engine load failed (\(error)), falling back sequentially to CPU")
@@ -394,8 +397,9 @@ public final class SpeechEngine: @unchecked Sendable {
             } else if onProcessor, s.hardware == .auto, room, !NeuralEngine.isResting(for: s.model) {
                 let m = s.model
                 if m == .cohere2 {
+                    guard Self.isDownloaded(m) else { return }
                     // Release the CPU copy first inside an autoreleasepool so CoreML/ObjC memory drains before retrying ANE sequentially.
-                    // openAuto records NeuralEngine.beginAttempt once on failure (or NeuralEngine.proven on success), avoiding double backoff escalation.
+                    // openAuto persists NeuralEngine.beginAttempt before trying ANE (and load clears it via NeuralEngine.proven after warm() succeeds), avoiding double backoff escalation.
                     autoreleasepool { recognizer = nil; loaded = nil }
                     load(s, retryANE: true)
                 } else {
