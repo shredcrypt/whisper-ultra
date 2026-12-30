@@ -203,7 +203,6 @@ public final class VoiceFilter: @unchecked Sendable {
     /// ramps smoothly from `sure` (0.73) at `soft` (-5 dB) up to `verySure` (0.90) at `verySoft` (-14 dB) to prevent hallucinated auto-typing.
     public static let soft: Float = -5, sure: Float = 0.73, verySoft: Float = -14, verySure: Float = 0.90
     public static func neededSure(for share: Float) -> Float {
-        guard share < soft else { return 0 }
         let t = min(1, max(0, (soft - share) / (soft - verySoft)))
         return sure + t * (verySure - sure)
     }

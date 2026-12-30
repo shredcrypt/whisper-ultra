@@ -54,7 +54,7 @@ public enum SpeechModel: String, Codable, CaseIterable, Sendable {
     public var summary: String {
         switch self {
         case .cohere2Nano: L("Best accuracy, whispers and loud cafés. 14 languages + Auto. 450 MB (~110 MB RAM).")
-        case .cohere2: L("Full-size model for very soft whispers in loud cafés. 14 languages + Auto. 4.3 GB (uses more memory).")
+        case .cohere2: L("Full-size model (4.3 GB). Slow (~30 s per dictation, no live preview); use Cohere 2.0 Nano for fast dictation.")
         case .unified: L("Fastest English model (~40 ms). 590 MB (~280 MB RAM).")
         case .v3: L("25 European languages. 480 MB (~580 MB RAM).")
         }

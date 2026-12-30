@@ -419,7 +419,7 @@ public final class Dictation: @unchecked Sendable {
     }
     /// Reads the text while the last moments are still being listened to, so the longer listening costs almost no time.
     private func startHead(_ s: Session) {
-        guard settings.model.isCohere, !settings.rawAudio, engine.hears.load(ordering: .relaxed), s.sound.count > 0 else { return }
+        guard settings.model.isCohere, SpeechEngine.supportsStreaming(for: settings.model), !settings.rawAudio, engine.hears.load(ordering: .relaxed), s.sound.count > 0 else { return }
         let h = Head(at: s.sound.count), set = settings, screen = s.screen
         s.head = h
         engine.thread.run { [self] in
@@ -474,14 +474,13 @@ public final class Dictation: @unchecked Sendable {
         s.filter?.follow(to: s.sound.count)
         let cpuMode = settings.hardware == .cpu || engine.onCPU.load(ordering: .relaxed)
         let interval = SpeechEngine.streamingInterval(for: settings.model, cpuMode: cpuMode)
-        guard settings.streaming, !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= interval else { return }
+        guard settings.streaming, SpeechEngine.supportsStreaming(for: settings.model), !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= interval else { return }
         let n = s.sound.count
         guard n >= 6400, n - s.lastCount >= 2400 else { return }
         s.busy = true; s.lastPass = now; s.lastCount = n
         let pol = s.polish, set = settings, screen = s.screen
-        let coolOnEnd = settings.model == .cohere2 && cpuMode
         engine.thread.run { [self] in
-            defer { queue.async { s.busy = false; if coolOnEnd { s.lastPass = nowMs() } } }
+            defer { queue.async { s.busy = false } }
             let clean = s.filter?.isOn == true, end = clean ? s.filter!.clean.count : n
             guard end >= 6400 else { return }
             if !clean, let v = s.follower?.verdict { s.leaveOut(v) }

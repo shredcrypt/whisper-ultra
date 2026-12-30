@@ -222,8 +222,9 @@ func appFixChecks() -> Int {
 
     // Memory, and the model's files.
     expect(SpeechEngine.hasRoom(for: 435_000_000, free: nil) && SpeechEngine.hasRoom(for: 435_000_000, free: 700_000_000) && !SpeechEngine.hasRoom(for: 435_000_000, free: 500_000_000) && !SpeechEngine.hasRoom(for: 0, free: 500_000_000), "model: a fresh copy only where both fit")
-    expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 6_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 7_000_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB fresh copy + ANE cache headroom")
+    expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 7_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 7_500_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB fresh copy + ANE cache headroom")
     expect(SpeechEngine.heavy(for: .cohere2) > SpeechEngine.heavy(for: .cohere2Nano) && SpeechEngine.folder(.cohere2) != SpeechEngine.folder(.cohere2Nano), "model: cohere2 has its own folder and higher memory ceiling")
+    expect(!SpeechEngine.supportsStreaming(for: .cohere2) && SpeechEngine.supportsStreaming(for: .cohere2Nano) && SpeechEngine.supportsStreaming(for: .v3), "model: full cohere2 disables live streaming previews to avoid queueing 30s passes")
     expect(SpeechEngine.streamingInterval(for: .cohere2, cpuMode: false) == 500 && SpeechEngine.streamingInterval(for: .cohere2, cpuMode: true) == 1500 && SpeechEngine.streamingInterval(for: .cohere2Nano, cpuMode: true) == 340 && SpeechEngine.streamingInterval(for: .v3, cpuMode: false) == 260, "model: cohere2 paces streaming on ANE vs CPU")
     expect(!SpeechEngine.shouldAttemptANE(retryANE: false, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: true, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: false, isResting: false), "model: cohere2 respects ANE rest window unless explicitly retrying")
     let c2Dir = dir.appendingPathComponent("Cohere2Check", isDirectory: true)
@@ -239,7 +240,12 @@ func appFixChecks() -> Int {
         fm.createFile(atPath: c2Dir.appendingPathComponent(b).appendingPathComponent("coremldata.bin").path, contents: Data([1]))
     }
     fm.createFile(atPath: c2Dir.appendingPathComponent("vocab.json").path, contents: Data("{}".utf8))
-    expect(SpeechEngine.isModelComplete(at: c2Dir, model: .cohere2), "model: non-empty coremldata.bin bundles and vocab.json pass cohere2 completeness check")
+    let encWeights = c2Dir.appendingPathComponent("cohere_encoder_v3.mlmodelc/weights", isDirectory: true)
+    try? fm.createDirectory(at: encWeights, withIntermediateDirectories: true)
+    fm.createFile(atPath: encWeights.appendingPathComponent("weight.bin").path, contents: Data())
+    expect(!SpeechEngine.isModelComplete(at: c2Dir, model: .cohere2), "model: 0-byte weight.bin inside weights directory fails cohere2 completeness check")
+    fm.createFile(atPath: encWeights.appendingPathComponent("weight.bin").path, contents: Data([1]))
+    expect(SpeechEngine.isModelComplete(at: c2Dir, model: .cohere2), "model: non-empty coremldata.bin, weight.bin, and vocab.json pass cohere2 completeness check")
     do {
         var cs = Settings(); cs.model = .cohere2; cs.language = "auto"; cs.languages = ["en", "zh"]
         let encoded = try JSONEncoder().encode(cs), decoded = try JSONDecoder().decode(Settings.self, from: encoded)
