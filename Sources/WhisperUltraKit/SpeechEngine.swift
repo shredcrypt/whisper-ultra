@@ -63,9 +63,15 @@ public final class SpeechEngine: @unchecked Sendable {
         (try? String(contentsOf: mark, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) == "no"
     }
 
-    public static func isDownloaded(_ m: SpeechModel) -> Bool {
-        if m == .cohere2Nano, isHalfCopied(copied) { return false }
-        let dir = folder(m)
+    private static func hasNonEmptyBundle(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return false }
+        return hasNonEmptyFile(url.appendingPathComponent("coremldata.bin"))
+    }
+    private static func hasNonEmptyFile(_ url: URL) -> Bool {
+        ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+    }
+    public static func isModelComplete(at dir: URL, model m: SpeechModel) -> Bool {
         let fm = FileManager.default
         switch m {
         case .cohere2Nano:
@@ -77,11 +83,11 @@ public final class SpeechEngine: @unchecked Sendable {
             let hasVocab = fm.fileExists(atPath: dir.appendingPathComponent("vocab.json").path)
             return hasEnc && hasDec && hasCross && hasVocab
         case .cohere2:
-            let hasEnc = fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderV3CompiledFile).path)
-                || fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderCompiledFile).path)
-            let hasDec = fm.fileExists(atPath: dir.appendingPathComponent(CoherePipeline.DecoderVariant.v5.compiledFileName).path)
-            let hasCross = fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.crossKVCompiledFile).path)
-            let hasVocab = fm.fileExists(atPath: dir.appendingPathComponent("vocab.json").path)
+            let hasEnc = hasNonEmptyBundle(dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderV3CompiledFile))
+                || hasNonEmptyBundle(dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderCompiledFile))
+            let hasDec = hasNonEmptyBundle(dir.appendingPathComponent(CoherePipeline.DecoderVariant.v5.compiledFileName))
+            let hasCross = hasNonEmptyBundle(dir.appendingPathComponent(ModelNames.CohereTranscribe.crossKVCompiledFile))
+            let hasVocab = hasNonEmptyFile(dir.appendingPathComponent("vocab.json"))
             return hasEnc && hasDec && hasCross && hasVocab
         case .unified:
             let fam = UnifiedModelFamily.parakeetEnglish
@@ -90,6 +96,10 @@ public final class SpeechEngine: @unchecked Sendable {
         case .v3:
             return AsrModels.modelsExist(at: dir, version: .v3)
         }
+    }
+    public static func isDownloaded(_ m: SpeechModel) -> Bool {
+        if m == .cohere2Nano, isHalfCopied(copied) { return false }
+        return isModelComplete(at: folder(m), model: m)
     }
 
     public static func size(_ m: SpeechModel) -> Int {
@@ -163,8 +173,8 @@ public final class SpeechEngine: @unchecked Sendable {
         noBackup(m)
     }
     public struct NoRoom: Error {}
-    public static func minDiskBytes(for m: SpeechModel) -> Int { m == .cohere2 ? 5_500_000_000 : 450_000_000 }
-    /// Room for a second copy of the model (it may have been half gone: then what the model needs) plus CoreML cache/temp headroom. nil: nobody knows, so it is tried.
+    public static func minDiskBytes(for m: SpeechModel) -> Int { m == .cohere2 ? 6_500_000_000 : 450_000_000 }
+    /// Free disk space required to download a fresh copy while the existing copy stays on disk (4.26 GB + >2.3 GB CoreML ANE cache/temp headroom for Cohere 2.0). nil: unknown, so allow trying.
     public static func hasRoom(for bytes: Int, free: Int?, model: SpeechModel = .cohere2Nano) -> Bool { free.map { $0 >= max(bytes, minDiskBytes(for: model)) + 150_000_000 } ?? true }
     private static var free: Int? {
         let v = try? modelsBase.deletingLastPathComponent().deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
@@ -264,6 +274,16 @@ public final class SpeechEngine: @unchecked Sendable {
     private(set) var onProcessor = false { didSet { onCPU.store(onProcessor, ordering: .relaxed) } }
     /// Thread-safe mirror of `onProcessor` for pacing streaming intervals when running on CPU fallback.
     let onCPU = Atomic<Bool>(false)
+    /// Whether `openAuto` should attempt the Neural Engine for full-size Cohere 2.0.
+    public static func shouldAttemptANE(retryANE: Bool, isResting: Bool) -> Bool { retryANE || !isResting }
+    /// Streaming transcription interval (ms) per model and compute mode.
+    public static func streamingInterval(for m: SpeechModel, cpuMode: Bool) -> Double {
+        switch m {
+        case .cohere2: cpuMode ? 1500 : 500
+        case .cohere2Nano: 340
+        case .unified, .v3: 260
+        }
+    }
 
     private func openAuto(_ m: SpeechModel, retryANE: Bool = false) throws -> Recognizer {
         #if os(iOS)
@@ -271,10 +291,13 @@ public final class SpeechEngine: @unchecked Sendable {
         #else
         // The full 4.3 GB FP16 Cohere 2.0 model must not be loaded twice at once (CPU + ANE), so open it directly on the Neural Engine with a sequential CPU fallback.
         if m == .cohere2 {
-            if !retryANE, NeuralEngine.isResting {
+            if !Self.shouldAttemptANE(retryANE: retryANE, isResting: NeuralEngine.isResting) {
                 onProcessor = true
                 return try Self.open(m, .cpuOnly)
             }
+            // Record ANE rest BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash cannot crash-loop on relaunch.
+            // On success, NeuralEngine.proven(m) immediately clears the rest marker and counter; on throw, no second rest() is recorded.
+            NeuralEngine.rest("cohere2 Neural Engine load did not finish")
             if let fast: Recognizer = autoreleasepool(invoking: {
                 do {
                     let r = try Self.open(m, .cpuAndNeuralEngine)
@@ -289,7 +312,6 @@ public final class SpeechEngine: @unchecked Sendable {
                 return fast
             }
             onProcessor = true
-            NeuralEngine.rest("cohere2 Neural Engine load failed")
             return try Self.open(m, .cpuOnly)
         }
         // Known to be quick here: it gets a moment. Otherwise the processor goes first, alone, and is there sooner.
