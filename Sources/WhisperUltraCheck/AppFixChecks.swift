@@ -222,10 +222,10 @@ func appFixChecks() -> Int {
 
     // Memory, and the model's files.
     expect(SpeechEngine.hasRoom(for: 435_000_000, free: nil) && SpeechEngine.hasRoom(for: 435_000_000, free: 700_000_000) && !SpeechEngine.hasRoom(for: 435_000_000, free: 500_000_000) && !SpeechEngine.hasRoom(for: 0, free: 500_000_000), "model: a fresh copy only where both fit")
-    expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 7_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 7_500_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB fresh copy + ANE cache headroom")
-    expect(SpeechEngine.heavy(for: .cohere2) > SpeechEngine.heavy(for: .cohere2Nano) && SpeechEngine.folder(.cohere2) != SpeechEngine.folder(.cohere2Nano), "model: cohere2 has its own folder and higher memory ceiling")
+    expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 8_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 8_500_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB fresh copy + ANE cache/swap headroom")
+    expect(SpeechEngine.heavy(for: .cohere2) > SpeechEngine.heavy(for: .cohere2Nano) && SpeechEngine.heavy(for: .cohere2) < 4300 && SpeechEngine.folder(.cohere2) != SpeechEngine.folder(.cohere2Nano), "model: cohere2 has its own folder and catches disk-full RAM fallback")
     expect(!SpeechEngine.supportsStreaming(for: .cohere2) && SpeechEngine.supportsStreaming(for: .cohere2Nano) && SpeechEngine.supportsStreaming(for: .v3), "model: full cohere2 disables live streaming previews to avoid queueing 30s passes")
-    expect(SpeechEngine.streamingInterval(for: .cohere2) == 500 && SpeechEngine.streamingInterval(for: .cohere2Nano) == 340 && SpeechEngine.streamingInterval(for: .v3) == 260, "model: streaming intervals per model")
+    expect(SpeechEngine.streamingInterval(for: .cohere2) == nil && SpeechEngine.streamingInterval(for: .cohere2Nano) == 340 && SpeechEngine.streamingInterval(for: .v3) == 260, "model: streaming intervals per model")
     expect(!SpeechEngine.shouldAttemptANE(retryANE: false, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: true, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: false, isResting: false), "model: cohere2 respects ANE rest window unless explicitly retrying")
     do {
         let suiteName = "whisper-ultra-ane-check-\(UUID().uuidString)"

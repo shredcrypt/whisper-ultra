@@ -472,7 +472,7 @@ public final class Dictation: @unchecked Sendable {
         }
         s.follower?.look(to: s.sound.count, new: 24_000)
         s.filter?.follow(to: s.sound.count)
-        guard settings.streaming, SpeechEngine.supportsStreaming(for: settings.model), !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= SpeechEngine.streamingInterval(for: settings.model) else { return }
+        guard settings.streaming, let interval = SpeechEngine.streamingInterval(for: settings.model), !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= interval else { return }
         let n = s.sound.count
         guard n >= 6400, n - s.lastCount >= 2400 else { return }
         s.busy = true; s.lastPass = now; s.lastCount = n

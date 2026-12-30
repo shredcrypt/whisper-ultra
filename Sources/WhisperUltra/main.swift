@@ -79,6 +79,7 @@ import SwiftUI
         return .terminateLater
     }
     func applicationWillTerminate(_ n: Notification) {
+        app.engine.cancelPendingANEAttempt()            // clean quit mid-warm-up must not falsely rest ANE
         app.paster.finishNow()                          // the old clipboard is back
         app.commitDrafts()                              // learned from now, or at the next start
         app.edits.finishNow()                           // an edit made just now still counts

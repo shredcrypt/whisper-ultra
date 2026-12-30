@@ -179,8 +179,8 @@ public final class SpeechEngine: @unchecked Sendable {
         noBackup(m)
     }
     public struct NoRoom: Error {}
-    public static func minDiskBytes(for m: SpeechModel) -> Int { m == .cohere2 ? 7_000_000_000 : 450_000_000 }
-    /// Free disk space required to download a fresh copy while the existing copy stays on disk (4.3 GB + >2.7 GB CoreML ANE cache/temp headroom for Cohere 2.0). nil: unknown, so allow trying.
+    public static func minDiskBytes(for m: SpeechModel) -> Int { m == .cohere2 ? 8_000_000_000 : 450_000_000 }
+    /// Free disk space required to download a fresh copy while the existing copy stays on disk (4.3 GB + >3.7 GB CoreML ANE cache/swap headroom for Cohere 2.0). nil: unknown, so allow trying.
     public static func hasRoom(for bytes: Int, free: Int?, model: SpeechModel = .cohere2Nano) -> Bool { free.map { $0 >= max(bytes, minDiskBytes(for: model)) + 150_000_000 } ?? true }
     private static var free: Int? {
         let v = try? modelsBase.deletingLastPathComponent().deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
@@ -261,7 +261,10 @@ public final class SpeechEngine: @unchecked Sendable {
             let first = nowMs() - t2
             #if !os(iOS)
             // Clear the per-model ANE crash-loop guard for full Cohere 2.0 only after the first warm-up pass finishes cleanly.
-            if s.hardware == .auto, !onProcessor, s.model == .cohere2 { NeuralEngine.proven(s.model) }
+            if s.hardware == .auto, !onProcessor, s.model == .cohere2 {
+                pendingANEAttempt.withLock { $0 = nil }
+                NeuralEngine.proven(s.model)
+            }
             #endif
             Log.write(String(format: "model: %@ ready in %.0f ms%@, first pass %.0f ms, memory %.0f MB", s.model.rawValue, t2 - t, onProcessor ? " on the processor" : "", first, Memory.footprintMB()))
             state = .ready
@@ -288,19 +291,24 @@ public final class SpeechEngine: @unchecked Sendable {
     private var round = 0
     /// Only on `thread`. The Neural Engine is not in use although it was asked for.
     private(set) var onProcessor = false
+    /// Tracks an in-flight risky ANE load/warm-up so a clean user quit (`applicationWillTerminate`) clears its crash-loop marker instead of falsely resting ANE.
+    private let pendingANEAttempt = Mutex<SpeechModel?>(nil)
+    public func cancelPendingANEAttempt() {
+        if let m = pendingANEAttempt.withLock({ let v = $0; $0 = nil; return v }) { NeuralEngine.reset(for: m) }
+    }
     /// Whether `openAuto` should attempt the Neural Engine for full-size Cohere 2.0.
     public static func shouldAttemptANE(retryANE: Bool, isResting: Bool) -> Bool { retryANE || !isResting }
-    /// Whether live streaming previews and head-start passes are enabled for this model.
+    /// Streaming transcription interval (ms) per model, or `nil` when live streaming previews and head-start passes are disabled.
     /// Full-size 4.3 GB Cohere 2.0 takes ~30 s per pass on 16 GB Apple Silicon, so previews/head-start would only queue and starve the final pass.
-    public static func supportsStreaming(for m: SpeechModel) -> Bool { m != .cohere2 }
-    /// Streaming transcription interval (ms) per model.
-    public static func streamingInterval(for m: SpeechModel) -> Double {
+    public static func streamingInterval(for m: SpeechModel) -> Double? {
         switch m {
-        case .cohere2: 500
+        case .cohere2: nil
         case .cohere2Nano: 340
         case .unified, .v3: 260
         }
     }
+    /// Whether live streaming previews and head-start passes are enabled for this model.
+    public static func supportsStreaming(for m: SpeechModel) -> Bool { streamingInterval(for: m) != nil }
 
     private func openAuto(_ m: SpeechModel, retryANE: Bool = false) throws -> Recognizer {
         #if os(iOS)
@@ -314,7 +322,8 @@ public final class SpeechEngine: @unchecked Sendable {
                 return try Self.open(m, .cpuOnly)
             }
             // Quietly persist the per-model ANE rest marker BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash during load or warm-up cannot crash-loop on relaunch.
-            // load(_:) clears it via NeuralEngine.proven(m) only after warm() completes cleanly; on throw here, the catch block logs the fallback once.
+            // load(_:) clears it via NeuralEngine.proven(m) only after warm() completes cleanly; on throw here, the catch block keeps the rest marker and logs the fallback once.
+            pendingANEAttempt.withLock { $0 = m }
             NeuralEngine.beginAttempt(for: m)
             if let fast: Recognizer = autoreleasepool(invoking: {
                 do {
@@ -322,6 +331,7 @@ public final class SpeechEngine: @unchecked Sendable {
                     onProcessor = false
                     return r
                 } catch {
+                    pendingANEAttempt.withLock { $0 = nil }
                     Log.write("model: cohere2 Neural Engine load failed (\(error)), falling back sequentially to CPU")
                     return nil
                 }
@@ -389,7 +399,7 @@ public final class SpeechEngine: @unchecked Sendable {
             let room = Disk.freeGB >= Disk.needed
             if !room { afresh = false }
             // With a full disk the system cannot put the prepared model there and holds all of it in memory.
-            if Memory.footprintMB() > Self.heavy(for: s.model), room, !afresh {
+            if !onProcessor, Memory.footprintMB() > Self.heavy(for: s.model), room, !afresh {
                 afresh = true                               // once, however it ends
                 Log.write("model: there is room on the disk again, starting it afresh")
                 autoreleasepool { recognizer = nil; loaded = nil }
@@ -411,8 +421,8 @@ public final class SpeechEngine: @unchecked Sendable {
     }
     /// Only on `thread`.
     private var afresh = false
-    /// Normal memory ceiling (MB) before the model is considered stuck in memory due to a full disk.
-    public static func heavy(for m: SpeechModel) -> Double { m == .cohere2 ? 6000.0 : 900.0 }
+    /// Normal ANE memory ceiling (MB) before the model is considered stuck in memory due to a full disk (normal M4 ANE footprint for Cohere 2.0 is ~150–370 MB).
+    public static func heavy(for m: SpeechModel) -> Double { m == .cohere2 ? 3500.0 : 900.0 }
     /// The model is held in memory as a whole because the disk has no room for it.
     public static func needsDisk(for m: SpeechModel = .cohere2Nano) -> Bool { Memory.footprintMB() > heavy(for: m) && Disk.freeGB < Disk.needed }
 
@@ -575,6 +585,7 @@ public enum NeuralEngine {
     /// Quietly persists the per-model rest marker before a risky ANE load so an OOM/Jetsam crash won't crash-loop on relaunch, without emitting a false failure log on normal startup.
     public static func beginAttempt(for m: SpeechModel, in store: UserDefaults = .standard) {
         store.set(Date().timeIntervalSince1970, forKey: sinceKey(m)); store.set(store.integer(forKey: timesKey(m)) + 1, forKey: timesKey(m)); store.removeObject(forKey: provenKey(m))
+        store.synchronize()
     }
     public static func rest(_ why: String, for m: SpeechModel, in store: UserDefaults = .standard) {
         beginAttempt(for: m, in: store)
