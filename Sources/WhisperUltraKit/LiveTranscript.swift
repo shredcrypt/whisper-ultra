@@ -493,7 +493,7 @@ public final class LiveTranscript {
     public static func isNoise(_ words: [Word], language: String, among: [String] = [], known custom: Set<String> = []) -> Bool {
         guard !words.isEmpty else { return false }
         let mean = words.map(\.confidence).reduce(0, +) / Float(words.count)
-        if mean < (words.count <= 3 ? 0.55 : 0.48) { return true }
+        if mean < (words.count == 1 ? 0.55 : 0.48) { return true }
         if mean < 0.7, repeats(words) { return true }
         let spoken = Set((among.isEmpty ? [language] : among).map(Settings.normalizeLanguage))
         guard words.count <= 10, spoken.contains("en"), mean < 0.90, !words.contains(where: { $0.text.contains(where: isSpaceless) }) else { return false }

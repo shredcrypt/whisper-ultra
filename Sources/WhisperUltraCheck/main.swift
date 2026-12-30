@@ -442,14 +442,32 @@ case "rules":
         bad += 1; print("WRONG  coherePauseRanges not stable/bounded: r16=\(r16) r32=\(r32) r54=\(r54)")
     }
 
+    // Short real phrases (2-3 words at >= 0.48 mean) pass, while 1-word scraps (< 0.55) and low-confidence chatter (< 0.48) stay blocked.
+    let shortReal = [
+        LiveTranscript.Word(text: "I", start: 0, end: 0.3, confidence: 0.374),
+        LiveTranscript.Word(text: "don't", start: 0.3, end: 0.7, confidence: 0.569),
+        LiveTranscript.Word(text: "know.", start: 0.7, end: 1.2, confidence: 0.652),
+    ]
+    if LiveTranscript.isNoise(shortReal, language: "en") { bad += 1; print("WRONG  real 3-word phrase 'I don't know.' was rejected as noise") }
+    if !LiveTranscript.isNoise([LiveTranscript.Word(text: "What?", start: 0, end: 0.4, confidence: 0.509)], language: "en") { bad += 1; print("WRONG  1-word low-confidence scrap was not rejected") }
+    let shortNoise = [
+        LiveTranscript.Word(text: "This", start: 0, end: 0.3, confidence: 0.40),
+        LiveTranscript.Word(text: "is", start: 0.3, end: 0.6, confidence: 0.42),
+        LiveTranscript.Word(text: "it.", start: 0.6, end: 0.9, confidence: 0.44),
+    ]
+    if !LiveTranscript.isNoise(shortNoise, language: "en") { bad += 1; print("WRONG  3-word noise below 0.48 was not rejected") }
+
     // The green or red line at the top of the window.
     let mine = Version.Info(number: "1.9", build: "a")
+    let localBuild = Version.Info(number: "1.5.1", build: "3.20261230.120000", commit: "abc1234")
     let versions: [(Version.State, Version.State, String)] = [
         (Version.state(running: mine, installed: mine, online: .success(mine)), .latest("1.9"), "same as GitHub"),
         (Version.state(running: mine, installed: mine, online: .success(.init(number: "1.10", build: "x"))), .outdated(have: "1.9", new: "1.10"), "1.10 is newer than 1.9"),
         (Version.state(running: mine, installed: nil, online: .success(.init(number: "1.8", build: "x"))), .latest("1.9"), "newer than GitHub"),
         (Version.state(running: mine, installed: .init(number: "1.9", build: "b"), online: .success(mine)), .reopen, "a newer build is installed"),
         (Version.state(running: mine, installed: mine, online: .failure(.init("no internet"))), .unknown(have: "1.9", why: "no internet"), "never green without an answer"),
+        (Version.state(running: .init(number: "1.5", build: "2.20261230.120000"), installed: .init(number: "1.5", build: "2.20261230.120000"), online: .success(.init(number: "1.5", build: "3")), isRelease: false), .outdated(have: "1.5 (2.20261230.120000)", new: "1.5 (3)"), "newer build on same version"),
+        (Version.state(running: localBuild, installed: localBuild, online: .success(.init(number: "1.5.1", build: "3")), isRelease: false), .local("1.5.1 · abc1234"), "local source build does not claim release latest"),
     ]
     for (got, want, what) in versions where got != want { print("WRONG   version, \(what): \(got)"); bad += 1 }
     let old = Version.State.outdated(have: "1.9", new: "1.10")

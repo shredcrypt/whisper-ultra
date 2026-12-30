@@ -5,7 +5,10 @@ import SwiftUI
 /// Looks when the window is opened or clicked. A copy from the releases also looks every few hours and updates itself while nobody is at the Mac.
 @MainActor @Observable final class VersionCheck {
     static let running = Bundle.main.infoDictionary.flatMap { d in
-        (d["CFBundleShortVersionString"] as? String).map { Version.Info(number: $0, build: d["CFBundleVersion"] as? String ?? "") }
+        (d["CFBundleShortVersionString"] as? String).map {
+            let c = (d["WhisperUltraCommit"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return Version.Info(number: $0, build: d["CFBundleVersion"] as? String ?? "", commit: c)
+        }
     }
     private static let bundle = Bundle.main.bundleURL
     var state = Version.State.checking
@@ -17,7 +20,7 @@ import SwiftUI
         guard let running = Self.running, state != .updating else { return }
         let installed = (try? Data(contentsOf: Self.bundle.appendingPathComponent("Contents/Info.plist"))).flatMap { Version.Info(plist: $0) }
         if let installed, installed != running { state = .reopen; return }
-        if let online { state = Version.state(running: running, installed: installed, online: online) }
+        if let online { state = Version.state(running: running, installed: installed, online: online, isRelease: Self.isRelease) }
         // GitHub hands out the same answer for 5 minutes anyway; after a failure the next click tries again.
         if !again, case .success = online, Date().timeIntervalSince(askedAt) < 300 { return }
         guard !asking else { return }
@@ -25,7 +28,7 @@ import SwiftUI
         Task {
             let o = await Version.fetch(isRelease: Self.isRelease)
             online = o; askedAt = Date(); asking = false
-            state = Version.state(running: running, installed: installed, online: o)
+            state = Version.state(running: running, installed: installed, online: o, isRelease: Self.isRelease)
         }
     }
 
@@ -83,6 +86,7 @@ struct VersionLine: View {
             switch check.state {
             case .checking: Text(L("Checking the version…")).foregroundStyle(.secondary)
             case .latest(let v): Label(L("Latest version ({1})", v), systemImage: "checkmark.circle.fill").foregroundStyle(green)
+            case .local(let v): Label(L("Local build ({1})", v), systemImage: "hammer.circle.fill").foregroundStyle(.secondary)
             case .reopen:
                 Label(L("Not the latest version: the new one is installed, but the old one is still open"), systemImage: "exclamationmark.circle.fill").foregroundStyle(red)
                 Button(L("Reopen")) { check.reopen() }

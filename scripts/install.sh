@@ -11,8 +11,12 @@ app="build/Whisper Ultra.app"; target="/Applications/Whisper Ultra.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/WhisperUltra "$app/Contents/MacOS/WhisperUltra"
 cp Info.plist "$app/Contents/Info.plist"
-# Different for every install, so an open copy notices that a newer one is there.
-plutil -replace CFBundleVersion -string "$(date -u +%Y%m%d.%H%M%S)" "$app/Contents/Info.plist"
+# Preserve the Info.plist build prefix so numeric build comparison works while still making every install distinct for reopen detection.
+plist_build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist 2>/dev/null || echo "1")
+plutil -replace CFBundleVersion -string "${plist_build}.$(date -u +%Y%m%d.%H%M%S)" "$app/Contents/Info.plist"
+if git_commit=$(git rev-parse --short HEAD 2>/dev/null) && [[ -n "$git_commit" ]]; then
+  plutil -replace WhisperUltraCommit -string "$git_commit" "$app/Contents/Info.plist"
+fi
 if [[ ! -f build/AppIcon.icns ]]; then swift scripts/icon.swift build/AppIcon.iconset; iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns; fi
 cp build/AppIcon.icns LICENSE THIRD-PARTY.md Resources/Tidy.model scripts/get.sh "$app/Contents/Resources/"
 mkdir "$app/Contents/Resources/en.lproj"; cp -R scripts/zh-Hant.lproj "$app/Contents/Resources/"

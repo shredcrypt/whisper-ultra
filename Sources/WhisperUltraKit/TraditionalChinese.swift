@@ -50,6 +50,7 @@ public enum TraditionalChinese {
         // The version
         "Checking the version…": "正在檢查版本⋯",
         "Latest version ({1})": "已是最新版本（{1}）",
+        "Local build ({1})": "本機建置（{1}）",
         "Not the latest version: the new one is installed, but the old one is still open": "不是最新版本：新版已經安裝，但舊版還開著",
         "Reopen": "重新打開",
         "Not the latest version: you have {1}, {2} is out": "不是最新版本：你的是 {1}，{2} 已經推出",
