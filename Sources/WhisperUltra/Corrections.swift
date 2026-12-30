@@ -175,30 +175,68 @@ extension AppState {
         stopPlaying()
         playing = id
         voices.queue.async { [voices] in
+            let flacURL = voices.soundURL(for: id)
             var x = voices.sound(id) ?? []
-            Loudness.normalise(&x)              // a whisper is played at speaking loudness
+            if !x.isEmpty {
+                Loudness.normalise(&x)              // a whisper is played at speaking loudness
+                // Loudness.normalise targets -20 dBFS for ASR; lift playback gently to ~-12 dBFS with soft limiting.
+                for i in x.indices {
+                    let v = x[i] * 2.2
+                    let av = abs(v)
+                    x[i] = av > 0.85 ? (v >= 0 ? 1 : -1) * (0.85 + 0.14 * tanh((av - 0.85) / 0.14)) : v
+                }
+            }
             let data = x.isEmpty ? nil : VoiceStore.wav(x), seconds = Double(x.count) / 16_000
-            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.play(id, data, seconds) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppState.shared.play(id, data, seconds, fallbackURL: flacURL) } }
         }
     }
-    private func play(_ id: UUID, _ data: Data?, _ seconds: Double) {
+    private func play(_ id: UUID, _ data: Data?, _ seconds: Double, fallbackURL: URL?) {
         guard playing == id else { return }
-        guard let data, let p = try? AVAudioPlayer(data: data), p.play() else {
+        var p: AVAudioPlayer?
+        var why = "missing file"
+        if let data {
+            do { p = try AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue) }
+            catch { why = "wav init: \(error.localizedDescription)" }
+        }
+        if p == nil, let fallbackURL {
+            do { p = try AVAudioPlayer(contentsOf: fallbackURL) }
+            catch { why = "flac init: \(error.localizedDescription)" }
+        }
+        guard let p else {
             playing = nil
-            Log.write("recordings: could not play one")
-            if data == nil, let i = history.firstIndex(where: { $0.id == id }) { history[i].voice = nil; History.save(history) }
-            fixed[id] = data == nil ? L("This recording is no longer there.") : L("This recording could not be played.")
+            Log.write("recordings: could not play one (\(why))")
+            if fallbackURL == nil, let i = history.firstIndex(where: { $0.id == id }) { history[i].voice = nil; History.save(history) }
+            fixed[id] = fallbackURL == nil ? L("This recording is no longer there.") : L("This recording could not be played.")
+            return
+        }
+        p.volume = 1.0
+        p.prepareToPlay()
+        guard p.play() else {
+            playing = nil
+            Log.write("recordings: could not play one (AVAudioPlayer.play returned false)")
+            fixed[id] = L("This recording could not be played.")
             return
         }
         player = p
+        let duration = max(p.duration, seconds)
         let end = DispatchWorkItem { [weak self] in if self?.playing == id { self?.stopPlaying() } }
         playerEnd = end
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.2, execute: end)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.2, execute: end)
     }
     func stopPlaying() {
         playerEnd?.cancel(); playerEnd = nil
         player?.stop(); player = nil
         if playing != nil { playing = nil }
+    }
+    func revealRecording(_ id: UUID) {
+        voices.queue.async { [voices] in
+            let target = voices.fileURL(for: id)
+            let folder = voices.folder
+            DispatchQueue.main.async {
+                if let target { NSWorkspace.shared.activateFileViewerSelecting([target]) }
+                else { NSWorkspace.shared.open(folder) }
+            }
+        }
     }
 
     // MARK: Deleting

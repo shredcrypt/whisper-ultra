@@ -200,6 +200,21 @@ public final class VoiceStore: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         return entries().values.sorted { $0.date > $1.date }.prefix(count).compactMap { read(url($0.stem, "json")) }
     }
+    public func soundURL(for id: UUID) -> URL? {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let e = entries()[id] else { return nil }
+        let u = url(e.stem, "flac")
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+    public func fileURL(for id: UUID) -> URL? {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let e = entries()[id] else { return nil }
+        for ext in ["flac", "json"] {
+            let u = url(e.stem, ext)
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+        }
+        return nil
+    }
     public func sound(_ id: UUID) -> [Float]? {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let e = entries()[id], let f = try? AVAudioFile(forReading: url(e.stem, "flac")), f.length > 0,

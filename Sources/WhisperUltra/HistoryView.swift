@@ -56,6 +56,8 @@ struct HistoryRow: View {
                         let on = app.playing == item.id
                         Button { app.togglePlay(item.id) } label: { Image(systemName: on ? "stop.fill" : "play.fill").frame(width: 12) }
                             .help(on ? L("Stop") : L("Play the recording")).accessibilityLabel(on ? L("Stop") : L("Play the recording"))
+                        Button { app.revealRecording(item.id) } label: { Image(systemName: "folder").frame(width: 12) }
+                            .help(L("Show in Finder")).accessibilityLabel(L("Show in Finder"))
                     }
                     if app.canPutBack(item) {
                         Button(L("That was me")) { app.thatWasMe(item.id) }.disabled(app.puttingBack.contains(item.id))
