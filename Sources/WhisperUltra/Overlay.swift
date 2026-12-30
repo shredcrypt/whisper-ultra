@@ -164,6 +164,7 @@ struct Bars: View {
     let model = OverlayModel()
     private let panel: NSPanel
     private var hide: DispatchWorkItem?
+    private var clickWatch: [Any] = []
     /// The checks look at `model` instead: nothing of theirs may show up on the screen of somebody who is working.
     static var onScreen = true
 
@@ -177,6 +178,7 @@ struct Bars: View {
     }
     func show(_ phase: OverlayModel.Phase) {
         hide?.cancel(); hide = nil
+        stopClickWatch()
         model.phase = phase
         if Self.onScreen, !panel.isVisible { place(); panel.orderFrontRegardless() }
     }
@@ -187,12 +189,29 @@ struct Bars: View {
         let y = model.top ? f.maxY - OverlayView.size.height - 4 : f.minY + 18
         panel.setFrame(CGRect(x: f.midX - OverlayView.size.width / 2, y: y, width: OverlayView.size.width, height: OverlayView.size.height), display: false)
     }
-    /// One message at a time, long enough to read.
+    /// One message at a time, brief enough to stay out of the way, and dismissed immediately on any click.
     func message(_ text: String) {
         model.reset(); show(.message(text))
         let w = DispatchWorkItem { [weak self] in self?.close() }
         hide = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, max(2, Double(text.count) * (LiveTranscript.isSpaceless(text) ? 0.17 : 0.065))), execute: w)
+        let seconds = min(3.0, max(1.5, Double(text.count) * (LiveTranscript.isSpaceless(text) ? 0.05 : 0.02)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+        if Self.onScreen { startClickWatch() }
     }
-    func close() { hide?.cancel(); hide = nil; model.phase = .hidden; model.reset(); panel.orderOut(nil) }
+    private func startClickWatch() {
+        stopClickWatch()
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.close() } }
+        }) { clickWatch.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.close() } }
+            return event
+        }) { clickWatch.append(l) }
+    }
+    private func stopClickWatch() {
+        for m in clickWatch { NSEvent.removeMonitor(m) }
+        clickWatch.removeAll()
+    }
+    func close() { hide?.cancel(); hide = nil; stopClickWatch(); model.phase = .hidden; model.reset(); panel.orderOut(nil) }
 }
