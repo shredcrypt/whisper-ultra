@@ -694,7 +694,7 @@ case "hints":
     var s = Settings(); s.dictionary = ["Pamance", "Webvue", "Supabase", "Vercel", "Keflavik", "Claude", "Whisper Ultra", "handy", "someone@example.com"].map { DictionaryEntry(term: $0) }
     guard SpeechEngine.isDownloaded(s.model) else { print("hints: the speech model is not on this Mac, skipped"); exit(0) }
     engine.onState = { if $0 == .ready { ready.signal() } }
-    UserDefaults.standard.removeObject(forKey: "neuralEngineRestsSince")       // this tool's own note that the Mac was very busy a while ago
+    NeuralEngine.reset(for: s.model)       // this tool's own note that the Mac was very busy a while ago
     engine.prepare(s); ready.wait(); engine.settle(1500)       // the processor, which steps in after an update, hears one of these names less surely
     let hints = try engine.thread.sync { engine.hints(s, screen: ["Okonkwo"]) }
     let polish = Polish(settings: s)

@@ -265,7 +265,7 @@ public final class SpeechEngine: @unchecked Sendable {
             #if !os(iOS)
             if s.hardware == .auto, !onProcessor {
                 if s.model == .cohere2 {
-                    if first > 5000 { Log.write(String(format: "model: cohere2 first pass took %.0f ms (slow on this Mac; live preview disabled)", first)) }
+                    if first > 5000 { Log.write(String(format: "model: cohere2 first pass took %.0f ms (expected for full model; live preview disabled)", first)) }
                 } else if first > 500 {
                     check(s.model)
                 }
@@ -283,18 +283,16 @@ public final class SpeechEngine: @unchecked Sendable {
     /// Only on `thread`. Which load is the current one, so that a Neural Engine that comes late knows whether it is still wanted.
     private var round = 0
     /// Only on `thread`. The Neural Engine is not in use although it was asked for.
-    private(set) var onProcessor = false { didSet { onCPU.store(onProcessor, ordering: .relaxed) } }
-    /// Thread-safe mirror of `onProcessor` for pacing streaming intervals when running on CPU fallback.
-    let onCPU = Atomic<Bool>(false)
+    private(set) var onProcessor = false
     /// Whether `openAuto` should attempt the Neural Engine for full-size Cohere 2.0.
     public static func shouldAttemptANE(retryANE: Bool, isResting: Bool) -> Bool { retryANE || !isResting }
     /// Whether live streaming previews and head-start passes are enabled for this model.
     /// Full-size 4.3 GB Cohere 2.0 takes ~30 s per pass on 16 GB Apple Silicon, so previews/head-start would only queue and starve the final pass.
     public static func supportsStreaming(for m: SpeechModel) -> Bool { m != .cohere2 }
-    /// Streaming transcription interval (ms) per model and compute mode.
-    public static func streamingInterval(for m: SpeechModel, cpuMode: Bool) -> Double {
+    /// Streaming transcription interval (ms) per model.
+    public static func streamingInterval(for m: SpeechModel) -> Double {
         switch m {
-        case .cohere2: cpuMode ? 1500 : 500
+        case .cohere2: 500
         case .cohere2Nano: 340
         case .unified, .v3: 260
         }
@@ -306,14 +304,14 @@ public final class SpeechEngine: @unchecked Sendable {
         #else
         // The full 4.3 GB FP16 Cohere 2.0 model must not be loaded twice at once (CPU + ANE), so open it directly on the Neural Engine with a sequential CPU fallback.
         if m == .cohere2 {
-            if !Self.shouldAttemptANE(retryANE: retryANE, isResting: NeuralEngine.isResting) {
+            if !Self.shouldAttemptANE(retryANE: retryANE, isResting: NeuralEngine.isResting(for: m)) {
                 Log.write("model: cohere2 stays on the processor for now (Neural Engine is resting)")
                 onProcessor = true
                 return try Self.open(m, .cpuOnly)
             }
-            // Quietly persist the ANE rest marker BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash cannot crash-loop on relaunch.
+            // Quietly persist the per-model ANE rest marker BEFORE attempting the 4.3 GB ANE load so a hard OOM/Jetsam crash cannot crash-loop on relaunch.
             // On success, NeuralEngine.proven(m) clears it silently without logging a false failure; on throw, the catch block logs the fallback once.
-            NeuralEngine.beginAttempt()
+            NeuralEngine.beginAttempt(for: m)
             if let fast: Recognizer = autoreleasepool(invoking: {
                 do {
                     let r = try Self.open(m, .cpuAndNeuralEngine)
@@ -341,7 +339,7 @@ public final class SpeechEngine: @unchecked Sendable {
         }
         onProcessor = true
         if let opening { takeOver(m, opening) }
-        else if !NeuralEngine.isResting { takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) }) }
+        else if !NeuralEngine.isResting(for: m) { takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) }) }
         return slow
         #endif
     }
@@ -351,7 +349,7 @@ public final class SpeechEngine: @unchecked Sendable {
         settling.enter()
         opening.then { [weak self] r in
             defer { settling.leave() }
-            guard case .success(let fast) = r else { NeuralEngine.rest("it did not start"); return }
+            guard case .success(let fast) = r else { NeuralEngine.rest("it did not start", for: m); return }
             Self.pass(fast)                                 // the first one is always slow
             let a = Self.time { Self.pass(fast) }
             settling.enter()
@@ -361,7 +359,7 @@ public final class SpeechEngine: @unchecked Sendable {
                 guard let self, self.round == mine, let now = self.recognizer else { return }
                 let b = min(Self.time { Self.pass(now) }, Self.time { Self.pass(now) })
                 // Where the system could not prepare it, the "Neural Engine" is a slow stand-in that takes 2 GB.
-                guard a < b * 1.5 else { NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b)); return }
+                guard a < b * 1.5 else { NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b), for: m); return }
                 self.recognizer = fast; self.onProcessor = false; self.markUsed(); NeuralEngine.proven(m)
                 Log.write(String(format: "model: the Neural Engine takes over, %.0f ms a pass, the processor %.0f, memory %.0f MB", a, b, Memory.footprintMB()))
             }
@@ -378,7 +376,7 @@ public final class SpeechEngine: @unchecked Sendable {
         let b = Self.time { Self.pass(slow) }
         guard a >= b * 1.5 else { return }
         recognizer = slow; onProcessor = true
-        NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b))
+        NeuralEngine.rest(String(format: "%.0f ms a pass, the processor %.0f", a, b), for: m)
     }
 
     /// Now and then while nobody is talking: back to the light, fast way when something kept the model from it at the start.
@@ -393,15 +391,15 @@ public final class SpeechEngine: @unchecked Sendable {
                 Log.write("model: there is room on the disk again, starting it afresh")
                 autoreleasepool { recognizer = nil; loaded = nil }
                 load(s)
-            } else if onProcessor, s.hardware == .auto, room, !NeuralEngine.isResting {
+            } else if onProcessor, s.hardware == .auto, room, !NeuralEngine.isResting(for: s.model) {
                 let m = s.model
                 if m == .cohere2 {
                     // Release the CPU copy first inside an autoreleasepool so CoreML/ObjC memory drains before retrying ANE sequentially.
-                    // openAuto records NeuralEngine.rest once on failure (or NeuralEngine.proven on success), avoiding double backoff escalation.
+                    // openAuto records NeuralEngine.beginAttempt once on failure (or NeuralEngine.proven on success), avoiding double backoff escalation.
                     autoreleasepool { recognizer = nil; loaded = nil }
                     load(s, retryANE: true)
                 } else {
-                    NeuralEngine.rest("trying again")           // once, however it ends; taking over ends the rest
+                    NeuralEngine.rest("trying again", for: m)   // once, however it ends; taking over ends the rest
                     takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) })
                 }
             }
@@ -410,7 +408,7 @@ public final class SpeechEngine: @unchecked Sendable {
     /// Only on `thread`.
     private var afresh = false
     /// Normal memory ceiling (MB) before the model is considered stuck in memory due to a full disk.
-    public static func heavy(for m: SpeechModel) -> Double { m == .cohere2 ? 4800.0 : 900.0 }
+    public static func heavy(for m: SpeechModel) -> Double { m == .cohere2 ? 6000.0 : 900.0 }
     /// The model is held in memory as a whole because the disk has no room for it.
     public static func needsDisk(for m: SpeechModel = .cohere2Nano) -> Bool { Memory.footprintMB() > heavy(for: m) && Disk.freeGB < Disk.needed }
 
@@ -550,32 +548,36 @@ private final class Opening: @unchecked Sendable {
     }
 }
 
-/// Remembers that the Neural Engine is of no use right now, so that not every start costs a minute of work and 2 GB for nothing.
+/// Remembers per model when the Neural Engine is of no use right now, so a heavy model failing ANE never downgrades another model (such as Cohere 2.0 Nano) to CPU.
 /// Forgotten after a restart of the machine, which repairs most of it, and after an hour (the Mac may only have been very busy). When it is of no use again, after a day.
-enum NeuralEngine {
-    private static let key = "neuralEngineRestsSince"
-    private static var store: UserDefaults { .standard }
+public enum NeuralEngine {
+    private static func sinceKey(_ m: SpeechModel) -> String { "neuralEngineRestsSince.\(m.rawValue)" }
+    private static func timesKey(_ m: SpeechModel) -> String { "neuralEngineRests.\(m.rawValue)" }
+    private static func provenKey(_ m: SpeechModel) -> String { "neuralEngineProven.\(m.rawValue)" }
     private static var startedAt: Double {
         var t = timeval(), n = MemoryLayout<timeval>.size
         return sysctlbyname("kern.boottime", &t, &n, nil, 0) == 0 ? Double(t.tv_sec) : 0
     }
-    static var isResting: Bool {
-        let since = store.double(forKey: key), now = Date().timeIntervalSince1970
-        return since > startedAt && since <= now && now - since < (store.integer(forKey: times) > 1 ? 86_400 : 3_600)
+    public static func isResting(for m: SpeechModel, in store: UserDefaults = .standard) -> Bool {
+        let since = store.double(forKey: sinceKey(m)), now = Date().timeIntervalSince1970
+        return since > startedAt && since <= now && now - since < (store.integer(forKey: timesKey(m)) > 1 ? 86_400 : 3_600)
     }
     /// This model has run well on it since the last system update, which makes everything be prepared anew.
-    static func isProven(_ m: SpeechModel) -> Bool { !isResting && store.string(forKey: good) == mark(m) }
-    static func proven(_ m: SpeechModel) { store.set(mark(m), forKey: good); store.removeObject(forKey: key); store.removeObject(forKey: times) }
-    private static let times = "neuralEngineRests"
-    private static let good = "neuralEngineProven"
-    private static func mark(_ m: SpeechModel) -> String { m.rawValue + " " + ProcessInfo.processInfo.operatingSystemVersionString }
-    /// Quietly persists the rest marker before a risky ANE load so an OOM/Jetsam crash won't crash-loop on relaunch, without emitting a false failure log on normal startup.
-    static func beginAttempt() {
-        store.set(Date().timeIntervalSince1970, forKey: key); store.set(store.integer(forKey: times) + 1, forKey: times); store.removeObject(forKey: good)
+    public static func isProven(_ m: SpeechModel, in store: UserDefaults = .standard) -> Bool { !isResting(for: m, in: store) && store.string(forKey: provenKey(m)) == mark(m) }
+    public static func proven(_ m: SpeechModel, in store: UserDefaults = .standard) {
+        store.set(mark(m), forKey: provenKey(m)); store.removeObject(forKey: sinceKey(m)); store.removeObject(forKey: timesKey(m))
     }
-    static func rest(_ why: String) {
-        beginAttempt()
-        Log.write("model: stays on the processor for now, the Neural Engine is of no use (\(why))")
+    private static func mark(_ m: SpeechModel) -> String { m.rawValue + " " + ProcessInfo.processInfo.operatingSystemVersionString }
+    /// Quietly persists the per-model rest marker before a risky ANE load so an OOM/Jetsam crash won't crash-loop on relaunch, without emitting a false failure log on normal startup.
+    public static func beginAttempt(for m: SpeechModel, in store: UserDefaults = .standard) {
+        store.set(Date().timeIntervalSince1970, forKey: sinceKey(m)); store.set(store.integer(forKey: timesKey(m)) + 1, forKey: timesKey(m)); store.removeObject(forKey: provenKey(m))
+    }
+    public static func rest(_ why: String, for m: SpeechModel, in store: UserDefaults = .standard) {
+        beginAttempt(for: m, in: store)
+        Log.write("model: \(m.rawValue) stays on the processor for now, the Neural Engine is of no use (\(why))")
+    }
+    public static func reset(for m: SpeechModel, in store: UserDefaults = .standard) {
+        store.removeObject(forKey: sinceKey(m)); store.removeObject(forKey: timesKey(m))
     }
 }
 

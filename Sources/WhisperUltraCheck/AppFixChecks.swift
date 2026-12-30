@@ -225,8 +225,18 @@ func appFixChecks() -> Int {
     expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 7_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 7_500_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB fresh copy + ANE cache headroom")
     expect(SpeechEngine.heavy(for: .cohere2) > SpeechEngine.heavy(for: .cohere2Nano) && SpeechEngine.folder(.cohere2) != SpeechEngine.folder(.cohere2Nano), "model: cohere2 has its own folder and higher memory ceiling")
     expect(!SpeechEngine.supportsStreaming(for: .cohere2) && SpeechEngine.supportsStreaming(for: .cohere2Nano) && SpeechEngine.supportsStreaming(for: .v3), "model: full cohere2 disables live streaming previews to avoid queueing 30s passes")
-    expect(SpeechEngine.streamingInterval(for: .cohere2, cpuMode: false) == 500 && SpeechEngine.streamingInterval(for: .cohere2, cpuMode: true) == 1500 && SpeechEngine.streamingInterval(for: .cohere2Nano, cpuMode: true) == 340 && SpeechEngine.streamingInterval(for: .v3, cpuMode: false) == 260, "model: cohere2 paces streaming on ANE vs CPU")
+    expect(SpeechEngine.streamingInterval(for: .cohere2) == 500 && SpeechEngine.streamingInterval(for: .cohere2Nano) == 340 && SpeechEngine.streamingInterval(for: .v3) == 260, "model: streaming intervals per model")
     expect(!SpeechEngine.shouldAttemptANE(retryANE: false, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: true, isResting: true) && SpeechEngine.shouldAttemptANE(retryANE: false, isResting: false), "model: cohere2 respects ANE rest window unless explicitly retrying")
+    do {
+        let suiteName = "whisper-ultra-ane-check-\(UUID().uuidString)"
+        let aneStore = UserDefaults(suiteName: suiteName)!
+        defer { aneStore.removePersistentDomain(forName: suiteName) }
+        NeuralEngine.proven(.cohere2Nano, in: aneStore)
+        NeuralEngine.beginAttempt(for: .cohere2, in: aneStore)
+        expect(NeuralEngine.isResting(for: .cohere2, in: aneStore) && !NeuralEngine.isResting(for: .cohere2Nano, in: aneStore) && NeuralEngine.isProven(.cohere2Nano, in: aneStore), "model: cohere2 ANE rest/attempt does not downgrade cohere2Nano")
+        NeuralEngine.proven(.cohere2, in: aneStore)
+        expect(!NeuralEngine.isResting(for: .cohere2, in: aneStore) && NeuralEngine.isProven(.cohere2, in: aneStore), "model: cohere2 ANE proven clears its own rest marker")
+    }
     let c2Dir = dir.appendingPathComponent("Cohere2Check", isDirectory: true)
     try? fm.createDirectory(at: c2Dir, withIntermediateDirectories: true)
     expect(!SpeechEngine.isModelComplete(at: c2Dir, model: .cohere2), "model: empty cohere2 folder is not treated as downloaded")
