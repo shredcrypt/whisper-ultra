@@ -222,6 +222,13 @@ func appFixChecks() -> Int {
 
     // Memory, and the model's files.
     expect(SpeechEngine.hasRoom(for: 435_000_000, free: nil) && SpeechEngine.hasRoom(for: 435_000_000, free: 700_000_000) && !SpeechEngine.hasRoom(for: 435_000_000, free: 500_000_000) && !SpeechEngine.hasRoom(for: 0, free: 500_000_000), "model: a fresh copy only where both fit")
+    expect(!SpeechEngine.hasRoom(for: 100_000_000, free: 5_000_000_000, model: .cohere2) && SpeechEngine.hasRoom(for: 100_000_000, free: 6_000_000_000, model: .cohere2), "model: cohere2 disk room check accounts for 4.3 GB size + cache headroom")
+    expect(SpeechEngine.heavy(for: .cohere2) > SpeechEngine.heavy(for: .cohere2Nano) && SpeechEngine.folder(.cohere2) != SpeechEngine.folder(.cohere2Nano), "model: cohere2 has its own folder and higher memory ceiling")
+    do {
+        var cs = Settings(); cs.model = .cohere2; cs.language = "auto"; cs.languages = ["en", "zh"]
+        let encoded = try JSONEncoder().encode(cs), decoded = try JSONDecoder().decode(Settings.self, from: encoded)
+        expect(decoded.model == .cohere2 && decoded.model.isCohere && decoded.model.supports(language: "en") && decoded.model.supports(language: "zh-Hant") && decoded.among == ["en", "zh"], "model: cohere2 settings round-trip and language support")
+    } catch { expect(false, "model: cohere2 settings round-trip", "\(error)") }
     let rest = dir.appendingPathComponent("Fresh", isDirectory: true); try? fm.createDirectory(at: rest, withIntermediateDirectories: true); fm.createFile(atPath: rest.appendingPathComponent("a.partial").path, contents: Data([1]))
     SpeechEngine.removeFresh(rest); expect(fm.fileExists(atPath: rest.path), "model: a download that is still going on stays")
     for p in ["a.partial", ""] { try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: rest.appendingPathComponent(p).path) }

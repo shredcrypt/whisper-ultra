@@ -47,6 +47,8 @@ public final class SpeechEngine: @unchecked Sendable {
         switch m {
         case .cohere2Nano:
             return base.appendingPathComponent(CohereAsrConfig.Model.transcribe2Nano.repo.folderName)
+        case .cohere2:
+            return base.appendingPathComponent(CohereAsrConfig.Model.transcribe2.repo.folderName)
         case .unified:
             return base.appendingPathComponent(UnifiedModelFamily.parakeetEnglish.repo.folderName)
         case .v3:
@@ -71,6 +73,13 @@ public final class SpeechEngine: @unchecked Sendable {
                 || fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderCompiledFile).path)
             let hasDec = fm.fileExists(atPath: dir.appendingPathComponent(CoherePipeline.DecoderVariant.v5Int8.compiledFileName).path)
                 || fm.fileExists(atPath: dir.appendingPathComponent(CoherePipeline.DecoderVariant.v5.compiledFileName).path)
+            let hasCross = fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.crossKVCompiledFile).path)
+            let hasVocab = fm.fileExists(atPath: dir.appendingPathComponent("vocab.json").path)
+            return hasEnc && hasDec && hasCross && hasVocab
+        case .cohere2:
+            let hasEnc = fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderV3CompiledFile).path)
+                || fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.encoderCompiledFile).path)
+            let hasDec = fm.fileExists(atPath: dir.appendingPathComponent(CoherePipeline.DecoderVariant.v5.compiledFileName).path)
             let hasCross = fm.fileExists(atPath: dir.appendingPathComponent(ModelNames.CohereTranscribe.crossKVCompiledFile).path)
             let hasVocab = fm.fileExists(atPath: dir.appendingPathComponent("vocab.json").path)
             return hasEnc && hasDec && hasCross && hasVocab
@@ -145,7 +154,7 @@ public final class SpeechEngine: @unchecked Sendable {
     /// Gets the files although there are some, because they seem to be damaged. The old ones stay until all of the new ones are there:
     /// the reason may have been another one, and without internet or room for both there would be no model at all.
     public static func fetchAfresh(_ m: SpeechModel, progress: @escaping @Sendable (Double) -> Void) async throws {
-        guard hasRoom(for: size(m), free: free) else { throw NoRoom() }
+        guard hasRoom(for: size(m), free: free, model: m) else { throw NoRoom() }
         fetching.store(true, ordering: .relaxed); defer { fetching.store(false, ordering: .relaxed) }
         try await download(m, to: fresh, progress: progress)
         try put(folder(m, in: fresh), inPlaceOf: folder(m))
@@ -154,8 +163,9 @@ public final class SpeechEngine: @unchecked Sendable {
         noBackup(m)
     }
     public struct NoRoom: Error {}
-    /// Room for a second copy of the model (it may have been half gone: then what the biggest one that a phone gets needs) and a little more. nil: nobody knows, so it is tried.
-    public static func hasRoom(for bytes: Int, free: Int?) -> Bool { free.map { $0 >= max(bytes, 450_000_000) + 150_000_000 } ?? true }
+    public static func minDiskBytes(for m: SpeechModel) -> Int { m == .cohere2 ? 5_500_000_000 : 450_000_000 }
+    /// Room for a second copy of the model (it may have been half gone: then what the model needs) plus CoreML cache/temp headroom. nil: nobody knows, so it is tried.
+    public static func hasRoom(for bytes: Int, free: Int?, model: SpeechModel = .cohere2Nano) -> Bool { free.map { $0 >= max(bytes, minDiskBytes(for: model)) + 150_000_000 } ?? true }
     private static var free: Int? {
         let v = try? modelsBase.deletingLastPathComponent().deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         // The first one is 0 where the system cannot say.
@@ -190,6 +200,12 @@ public final class SpeechEngine: @unchecked Sendable {
                 to: base,
                 variant: "base"
             ) { p in progress(p.fractionCompleted) }
+        case .cohere2:
+            try await ModelHub.download(
+                CohereAsrConfig.Model.transcribe2.repo,
+                to: base,
+                variant: "base"
+            ) { p in progress(p.fractionCompleted) }
         case .unified:
             let fam = UnifiedModelFamily.parakeetEnglish
             try await ModelHub.download(
@@ -207,17 +223,18 @@ public final class SpeechEngine: @unchecked Sendable {
     /// The Neural Engine is the fastest and leaves the rest of the machine free, but its first start can take a minute: the system
     /// prepares the model for it, again whenever that work was thrown away, and sometimes it cannot do it at all. So nobody waits
     /// for it: until it is ready the same model runs on the processor.
-    func load(_ s: Settings) {
+    func load(_ s: Settings, retryANE: Bool = false) {
         if recognizer != nil, let l = loaded, l == (s.model, s.hardware) { configure(s); state = .ready; return }
         state = .loading
-        recognizer = nil; onProcessor = false
+        autoreleasepool { recognizer = nil }
+        onProcessor = false
         round += 1
         let t = nowMs()
         do {
             switch s.hardware {
             case .gpu: recognizer = try Self.open(s.model, .cpuAndGPU)
             case .cpu: recognizer = try Self.open(s.model, .cpuOnly)
-            case .auto: recognizer = try openAuto(s.model)
+            case .auto: recognizer = try openAuto(s.model, retryANE: retryANE)
             }
             loaded = (s.model, s.hardware)
             lock.withLock { misses[s.model] = 0 }
@@ -230,7 +247,7 @@ public final class SpeechEngine: @unchecked Sendable {
             state = .ready
             DispatchQueue.global(qos: .background).async { Self.removeFresh() }
             #if !os(iOS)
-            if s.hardware == .auto, !onProcessor, first > 500 { check(s.model) }
+            if s.hardware == .auto, s.model != .cohere2, !onProcessor, first > 500 { check(s.model) }
             #endif
         } catch {
             Log.write("model: could not load (\(error))")
@@ -244,12 +261,37 @@ public final class SpeechEngine: @unchecked Sendable {
     /// Only on `thread`. Which load is the current one, so that a Neural Engine that comes late knows whether it is still wanted.
     private var round = 0
     /// Only on `thread`. The Neural Engine is not in use although it was asked for.
-    private(set) var onProcessor = false
+    private(set) var onProcessor = false { didSet { onCPU.store(onProcessor, ordering: .relaxed) } }
+    /// Thread-safe mirror of `onProcessor` for pacing streaming intervals when running on CPU fallback.
+    let onCPU = Atomic<Bool>(false)
 
-    private func openAuto(_ m: SpeechModel) throws -> Recognizer {
+    private func openAuto(_ m: SpeechModel, retryANE: Bool = false) throws -> Recognizer {
         #if os(iOS)
         return try Self.open(m, .cpuAndNeuralEngine)        // a keyboard may not take the memory for two
         #else
+        // The full 4.3 GB FP16 Cohere 2.0 model must not be loaded twice at once (CPU + ANE), so open it directly on the Neural Engine with a sequential CPU fallback.
+        if m == .cohere2 {
+            if !retryANE, NeuralEngine.isResting {
+                onProcessor = true
+                return try Self.open(m, .cpuOnly)
+            }
+            if let fast: Recognizer = autoreleasepool(invoking: {
+                do {
+                    let r = try Self.open(m, .cpuAndNeuralEngine)
+                    onProcessor = false
+                    NeuralEngine.proven(m)
+                    return r
+                } catch {
+                    Log.write("model: cohere2 Neural Engine load failed (\(error)), falling back sequentially to CPU")
+                    return nil
+                }
+            }) {
+                return fast
+            }
+            onProcessor = true
+            NeuralEngine.rest("cohere2 Neural Engine load failed")
+            return try Self.open(m, .cpuOnly)
+        }
         // Known to be quick here: it gets a moment. Otherwise the processor goes first, alone, and is there sooner.
         var opening: Opening?
         if NeuralEngine.isProven(m) {
@@ -308,22 +350,31 @@ public final class SpeechEngine: @unchecked Sendable {
             let room = Disk.freeGB >= Disk.needed
             if !room { afresh = false }
             // With a full disk the system cannot put the prepared model there and holds all of it in memory.
-            if Memory.footprintMB() > Self.heavy, room, !afresh {
+            if Memory.footprintMB() > Self.heavy(for: s.model), room, !afresh {
                 afresh = true                               // once, however it ends
                 Log.write("model: there is room on the disk again, starting it afresh")
-                recognizer = nil; loaded = nil; load(s)
+                autoreleasepool { recognizer = nil; loaded = nil }
+                load(s)
             } else if onProcessor, s.hardware == .auto, room, !NeuralEngine.isResting {
-                NeuralEngine.rest("trying again")           // once, however it ends; taking over ends the rest
                 let m = s.model
-                takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) })
+                if m == .cohere2 {
+                    // Release the CPU copy first inside an autoreleasepool so CoreML/ObjC memory drains before retrying ANE sequentially.
+                    // openAuto records NeuralEngine.rest once on failure (or NeuralEngine.proven on success), avoiding double backoff escalation.
+                    autoreleasepool { recognizer = nil; loaded = nil }
+                    load(s, retryANE: true)
+                } else {
+                    NeuralEngine.rest("trying again")           // once, however it ends; taking over ends the rest
+                    takeOver(m, Opening { try Self.open(m, .cpuAndNeuralEngine) })
+                }
             }
         }
     }
     /// Only on `thread`.
     private var afresh = false
+    /// Normal memory ceiling (MB) before the model is considered stuck in memory due to a full disk.
+    public static func heavy(for m: SpeechModel) -> Double { m == .cohere2 ? 4800.0 : 900.0 }
     /// The model is held in memory as a whole because the disk has no room for it.
-    public static var needsDisk: Bool { Memory.footprintMB() > heavy && Disk.freeGB < Disk.needed }
-    static let heavy = 900.0
+    public static func needsDisk(for m: SpeechModel = .cohere2Nano) -> Bool { Memory.footprintMB() > heavy(for: m) && Disk.freeGB < Disk.needed }
 
     /// Reads one model from the disk into memory. Takes as long as it takes.
     private static func open(_ m: SpeechModel, _ units: MLComputeUnits) throws -> Recognizer {
@@ -341,6 +392,10 @@ public final class SpeechEngine: @unchecked Sendable {
         case .cohere2Nano:
             return .cohere(try wait {
                 try await CoherePipeline.loadModels(encoderDir: dir, decoderDir: dir, vocabDir: dir, model: .transcribe2Nano, computeUnits: units, wordTimestamps: false)
+            }, CohereMelSpectrogram())
+        case .cohere2:
+            return .cohere(try wait {
+                try await CoherePipeline.loadModels(encoderDir: dir, decoderDir: dir, vocabDir: dir, model: .transcribe2, computeUnits: units, wordTimestamps: false)
             }, CohereMelSpectrogram())
         case .unified:
             let cfg = MLModelConfiguration(); cfg.computeUnits = units

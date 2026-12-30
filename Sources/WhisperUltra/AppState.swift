@@ -367,7 +367,7 @@ typealias Settings = WhisperUltraKit.Settings
     private func watchModel() {
         DispatchQueue.main.asyncAfter(deadline: .now() + (modelState == .ready ? 300 : 30)) { MainActor.assumeIsolated { [weak self] in
             guard let self else { return }
-            let heavy = SpeechEngine.needsDisk
+            let heavy = SpeechEngine.needsDisk(for: settings.model)
             if heavy != modelHeavy { modelHeavy = heavy }
             let d = dictation
             engine.improve(settings, unless: { d?.isActive.load(ordering: .relaxed) == true })

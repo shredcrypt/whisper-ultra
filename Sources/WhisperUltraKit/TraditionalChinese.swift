@@ -295,6 +295,7 @@ public enum TraditionalChinese {
         "Your own instructions": "你自己的說明",
         "Models": "模型",
         "Best accuracy, whispers and loud cafés. 14 languages + Auto. 450 MB (~110 MB RAM).": "最準確，小聲說話和吵雜的咖啡廳都行。14 種語言＋自動。450 MB（記憶體約 110 MB）。",
+        "Full-size model for very soft whispers in loud cafés. 14 languages + Auto. 4.3 GB (uses more memory).": "完整版模型，適合在吵雜的咖啡廳裡非常小聲地說話。14 種語言＋自動。4.3 GB（會使用較多記憶體）。",
         "Fastest English model (~40 ms). 590 MB (~280 MB RAM).": "最快的英文模型（約 40 毫秒）。590 MB（記憶體約 280 MB）。",
         "25 European languages. 480 MB (~580 MB RAM).": "25 種歐洲語言。480 MB（記憶體約 580 MB）。",
         "In use": "使用中",

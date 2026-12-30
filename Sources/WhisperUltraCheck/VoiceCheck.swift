@@ -81,6 +81,9 @@ enum VoiceCheck {
         expect(none.spoken == 0 && VoiceFilter.isDrowned(share: none.share, spoken: none.spoken, words: 9, sure: 1), "only a song: nothing of the owner", "\(none.share) \(none.spoken)")
         expect(!VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 11, sure: 0.85) && VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 2, sure: 0.96)
             && VoiceFilter.isDrowned(share: -22, spoken: 0.5, words: 9, sure: 0.5) && !VoiceFilter.isDrowned(share: -14, spoken: 0.5, words: 2, sure: 0.5), "a clear sentence counts even when it is faint, a scrap of a song doesn't")
+        expect(!VoiceFilter.isTooUnsure(share: -3, sure: 0.70) && VoiceFilter.isTooUnsure(share: -7, sure: 0.73) && !VoiceFilter.isTooUnsure(share: -7, sure: 0.80)
+            && VoiceFilter.isTooUnsure(share: -10, sure: 0.73) && VoiceFilter.isTooUnsure(share: -14, sure: 0.86) && !VoiceFilter.isTooUnsure(share: -14, sure: 0.92)
+            && VoiceFilter.neededSure(for: -10) > VoiceFilter.neededSure(for: -7) && VoiceFilter.neededSure(for: -14) > VoiceFilter.neededSure(for: -10), "fainter voices in loud rooms smoothly require higher confidence before auto-typing")
         let old = try? JSONDecoder().decode(Settings.self, from: Data("{}".utf8)); expect(old?.onlyMyVoice == true, "it is on by default, also after an update")
     }
 

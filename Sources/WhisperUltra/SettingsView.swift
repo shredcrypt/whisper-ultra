@@ -47,7 +47,7 @@ struct SettingsView: View {
                 Row(L("Language you speak")) {
                     Picker(L("Language you speak"), selection: $app.settings.language) { ForEach(Self.languages, id: \.0) { Text(L($0.1)).tag($0.0) } }.fixedSize()
                 }
-                if app.settings.model == .cohere2Nano { spokenLanguages }
+                if app.settings.model.isCohere { spokenLanguages }
                 if !app.settings.model.supports(language: app.settings.language) {
                     let rec: SpeechModel = SpeechModel.cohere2Nano.supports(language: app.settings.language) ? .cohere2Nano : .v3
                     Row(L("{1} doesn't support this language", app.settings.model.label), L("{1} supports it on this Mac.", rec.label)) {

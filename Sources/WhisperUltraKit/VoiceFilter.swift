@@ -199,8 +199,17 @@ public final class VoiceFilter: @unchecked Sendable {
     public static func isDrowned(share: Float, spoken: Double, words: Int, sure: Float) -> Bool {
         words == 0 || spoken < 0.2 || share < gone || (share < tooFaint && !(words >= 5 && sure >= 0.8))
     }
-    /// Below this share of the sound (dB) the words have to be this sure on average to be typed.
-    public static let soft: Float = -5, sure: Float = 0.73
+    /// Below this share of the sound (dB) the words have to be surer on average to be typed;
+    /// ramps smoothly from `sure` (0.73) at `soft` (-5 dB) up to `verySure` (0.90) at `verySoft` (-14 dB) to prevent hallucinated auto-typing.
+    public static let soft: Float = -5, sure: Float = 0.73, verySoft: Float = -14, verySure: Float = 0.90
+    public static func neededSure(for share: Float) -> Float {
+        guard share < soft else { return 0 }
+        let t = min(1, max(0, (soft - share) / (soft - verySoft)))
+        return sure + t * (verySure - sure)
+    }
+    public static func isTooUnsure(share: Float, sure: Float) -> Bool {
+        share < soft && sure < neededSure(for: share)
+    }
 
     /// One dictation.
     public final class Run: @unchecked Sendable {

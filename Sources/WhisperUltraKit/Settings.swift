@@ -39,11 +39,14 @@ public enum ShortcutKey: String, Codable, CaseIterable, Sendable {
 }
 
 public enum SpeechModel: String, Codable, CaseIterable, Sendable {
-    case cohere2Nano, unified, v3
+    case cohere2Nano, cohere2, unified, v3
+
+    public var isCohere: Bool { self == .cohere2Nano || self == .cohere2 }
 
     public var label: String {
         switch self {
         case .cohere2Nano: "Cohere 2.0 Nano"
+        case .cohere2: "Cohere 2.0"
         case .unified: "Parakeet Unified EN"
         case .v3: "Parakeet v3"
         }
@@ -51,6 +54,7 @@ public enum SpeechModel: String, Codable, CaseIterable, Sendable {
     public var summary: String {
         switch self {
         case .cohere2Nano: L("Best accuracy, whispers and loud cafés. 14 languages + Auto. 450 MB (~110 MB RAM).")
+        case .cohere2: L("Full-size model for very soft whispers in loud cafés. 14 languages + Auto. 4.3 GB (uses more memory).")
         case .unified: L("Fastest English model (~40 ms). 590 MB (~280 MB RAM).")
         case .v3: L("25 European languages. 480 MB (~580 MB RAM).")
         }
@@ -59,7 +63,7 @@ public enum SpeechModel: String, Codable, CaseIterable, Sendable {
     public func supports(language: String) -> Bool {
         let base = Settings.normalizeLanguage(language)
         switch self {
-        case .cohere2Nano: return Self.cohereLanguages.contains(base)
+        case .cohere2Nano, .cohere2: return Self.cohereLanguages.contains(base)
         case .unified: return base == "en"
         case .v3: return !["ar", "ja", "zh", "vi", "ko"].contains(base)
         }
@@ -68,6 +72,7 @@ public enum SpeechModel: String, Codable, CaseIterable, Sendable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         switch raw {
         case "cohere2Nano", "ultra": self = .cohere2Nano
+        case "cohere2": self = .cohere2
         case "unified": self = .unified
         case "v3": self = .v3
         default: self = .cohere2Nano
@@ -152,8 +157,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public init() {}
     public var recordingsBytes: Int { recordingsGB * 1_000_000_000 }
 
-    /// The languages to choose between, when there is a choice. Only Cohere 2.0 Nano can be told.
-    public var among: [String] { language == "auto" && model == .cohere2Nano ? languages : [] }
+    /// The languages to choose between, when there is a choice. Only Cohere 2.0 models can be told.
+    public var among: [String] { language == "auto" && model.isCohere ? languages : [] }
     /// Ticked or taken off in Settings. Whoever ticks one wants it used, so "Automatic" is chosen with it. Chinese is written in one way.
     public mutating func speak(_ l: String, _ on: Bool) {
         languages.removeAll { $0 == l || (on && l.hasPrefix("zh") && $0.hasPrefix("zh")) }

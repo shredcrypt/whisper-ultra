@@ -419,7 +419,7 @@ public final class Dictation: @unchecked Sendable {
     }
     /// Reads the text while the last moments are still being listened to, so the longer listening costs almost no time.
     private func startHead(_ s: Session) {
-        guard settings.model == .cohere2Nano, !settings.rawAudio, engine.hears.load(ordering: .relaxed), s.sound.count > 0 else { return }
+        guard settings.model.isCohere, !settings.rawAudio, engine.hears.load(ordering: .relaxed), s.sound.count > 0 else { return }
         let h = Head(at: s.sound.count), set = settings, screen = s.screen
         s.head = h
         engine.thread.run { [self] in
@@ -472,14 +472,15 @@ public final class Dictation: @unchecked Sendable {
         }
         s.follower?.look(to: s.sound.count, new: 24_000)
         s.filter?.follow(to: s.sound.count)
-        let interval: Double = settings.model == .cohere2Nano ? 340 : 260
+        let interval: Double = settings.model == .cohere2 ? ((settings.hardware == .cpu || engine.onCPU.load(ordering: .relaxed)) ? 1500 : 500) : settings.model == .cohere2Nano ? 340 : 260
         guard settings.streaming, !settings.rawAudio, !s.busy, engine.hears.load(ordering: .relaxed), now - s.lastPass >= interval else { return }
         let n = s.sound.count
         guard n >= 6400, n - s.lastCount >= 2400 else { return }
         s.busy = true; s.lastPass = now; s.lastCount = n
         let pol = s.polish, set = settings, screen = s.screen
+        let coolOnEnd = settings.model == .cohere2 && (settings.hardware == .cpu || engine.onCPU.load(ordering: .relaxed))
         engine.thread.run { [self] in
-            defer { queue.async { s.busy = false } }
+            defer { queue.async { s.busy = false; if coolOnEnd { s.lastPass = nowMs() } } }
             let clean = s.filter?.isOn == true, end = clean ? s.filter!.clean.count : n
             guard end >= 6400 else { return }
             if !clean, let v = s.follower?.verdict { s.leaveOut(v) }
@@ -598,7 +599,7 @@ public final class Dictation: @unchecked Sendable {
             if let verdict, verdict.onlyOthers { others = verdict.otherSeconds }
             var unsure = set.silenceFilter && LiveTranscript.isNoise(words, language: set.language, among: set.among, known: known)
             // Under loud music the model guesses. What it is not sure of is mostly wrong there, and better shown than typed.
-            if set.silenceFilter, clean, share < VoiceFilter.soft, sure < VoiceFilter.sure { unsure = true }
+            if set.silenceFilter, clean, VoiceFilter.isTooUnsure(share: share, sure: sure) { unsure = true }
             // Nothing of the owner is left: then all of it is shown, but not typed.
             let nobody = verdict?.onlyOthers == true || (others >= 1 && (words.isEmpty || unsure))
             if nobody, !s.sound.muted.isEmpty { s.sound.muted = []; if let all = try? t.pass(to: n, final: true) { words = all; unsure = false } }
