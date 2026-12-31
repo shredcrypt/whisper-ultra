@@ -267,10 +267,16 @@ enum LearnCheck {
             expect(has(a, after: 1105, loud), "\(who): a last “t” after letting go is still heard", "\(a.count / 16) ms recorded")
             let (b, _) = record(still(300) + voice(900, loud) + still(900), upAt: 1000)
             expect(b.count / 16 > 1200, "\(who): a word that is still being said is finished", "\(b.count / 16) ms recorded")
+            // The finger was 600 ms faster than the sentence: a small gap, one more word, and all of it is there.
+            let (e, t3) = record(still(300) + voice(1000, loud) + still(60) + voice(240, loud) + still(1500), upAt: 1000)
+            expect(has(e, after: 1560, loud) && t3 < 900, "\(who): let go in mid-sentence, the last word is still heard", "\(e.count / 16) ms recorded, \(t3) ms")
+            let (g, t4) = record(still(300) + voice(4000, loud), upAt: 1000)
+            expect(t4 < 1500, "\(who): a voice that never stops does not hold it up for ever", "\(g.count / 16) ms recorded, \(t4) ms")
             let (_, t2) = record(still(300) + voice(300, loud) + still(1500), upAt: 1000)
             expect(t2 < 100, "\(who): after a pause it closes at once", "\(t2) ms"); print(String(format: "        listened on for %.0f ms after a last “t”, %.0f ms after a pause", t1, t2))
         }
-        expect(!Dictation.isOver(since: 119, quiet: 119) && Dictation.isOver(since: 350, quiet: 0), "never shorter than a “t” needs, never longer than 0.35 s")
+        expect(!Dictation.isOver(since: 119, quiet: 119) && Dictation.isOver(since: 350, quiet: 0) && !Dictation.isOver(since: 1199, quiet: 0, talking: true) && Dictation.isOver(since: 1200, quiet: 0, talking: true),
+               "never shorter than a “t” needs, never longer than 0.35 s, or 1.2 s while still talking")
     }
 
     /// The end of a sentence, languages without spaces, and rules that only know English.

@@ -76,6 +76,11 @@ public final class Dictation: @unchecked Sendable {
         var released: Double?, quietSince: Double?, head: Head?, heardAnything = false, gotSound = false
         var noiseFloor: Float = 0, voicePeak: Float = 0
         var recentLevels: [Float] = [], levelFrames = 0
+        var broken = 0.0                            // for so many ms it has not been quiet, inside a pause
+        var talkedAt = -Double.infinity             // when the voice was last clearly there
+        var isTalking: Bool { stamp - talkedAt < 300 }
+        var midWord: Bool?                          // was the voice still there as the key came up?
+        var crackled = false                        // this pause has a click in it
         var stamp = 0.0, delay = Double.infinity    // of the newest sound, and the shortest time any of it took to get here
         /// The Mac was stuck for a moment: what was said before the finger came up is still on its way.
         func isBehind(_ released: Double) -> Bool { gotSound && stamp + delay < released }
@@ -398,8 +403,20 @@ public final class Dictation: @unchecked Sendable {
         }
         // Floor-adaptive quiet detection: works in quiet rooms, whispers, AND loud cafés without burning the cap on ambient noise.
         // Only the last 2.5 s count: a cup that clinked, or a loud first word, must not make a whispered ending look like silence.
-        let quiet = level <= Self.quietLevel(floor: s.noiseFloor, voice: s.voicePeak)
-        if quiet { if s.quietSince == nil { s.quietSince = stamp } } else { s.quietSince = nil }
+        let still = level <= Self.quietLevel(floor: s.noiseFloor, voice: s.voicePeak)
+        if still { s.broken = 0; if s.quietSince == nil { s.quietSince = stamp; s.crackled = false } }
+        else {
+            // The click of the key, or one crackle, does not end a pause. A last “t” lasts longer, or is louder.
+            s.broken += Double(x.count) / 16
+            s.crackled = true
+            if s.midWord == true || s.broken > 15 || level > s.noiseFloor + (s.voicePeak - s.noiseFloor) * 0.45 { s.quietSince = nil }
+        }
+        let quiet = s.quietSince != nil
+        // 12 dB above the room: a voice, and not a noise that comes and goes.
+        if s.voicePeak > s.noiseFloor * 4 {
+            let last = s.recentLevels.suffix(6), now = (last.reduce(0) { $0 + $1 * $1 } / Float(last.count)).squareRoot()
+            if now > s.noiseFloor + (s.voicePeak - s.noiseFloor) * 0.35 { s.talkedAt = stamp }
+        }
         // Said just before the finger came down, and only here now: there is more to listen to after all.
         if s.saidAll, !quiet, let r = s.released, stamp < r - 20 { s.saidAll = false; s.head?.abort.store(true, ordering: .relaxed); s.head = nil }
         if let r = s.released, s.saidAll {
@@ -409,14 +426,18 @@ public final class Dictation: @unchecked Sendable {
             let quietFor = s.quietSince.map { stamp - $0 } ?? 0
             if !quiet { s.head?.abort.store(true, ordering: .relaxed); s.head = nil }
             else if s.head == nil, quietFor >= 50 { startHead(s) }
-            if Self.isOver(since: stamp - r, quiet: quietFor) { close(s) }
+            if s.midWord == nil { s.midWord = stamp - s.talkedAt <= 80 }
+            if Self.isOver(since: stamp - r, quiet: still ? quietFor : 0, talking: s.isTalking, pause: s.midWord == true ? 250 : s.crackled ? 200 : 140) { close(s) }
         }
     }
     /// How long to listen after the key came up. The tongue closes for up to 120 ms before a final "t" or "k", so a short
     /// quiet moment is not yet the end; after a real pause nothing more is coming.
-    public static func isOver(since: Double, quiet: Double) -> Bool {
-        since >= 350 || (since >= 120 && quiet >= 140) || (since >= 40 && quiet >= 300)
+    /// `talking`: the voice was there a moment ago, so the finger was faster than the sentence. The last words are heard, too.
+    /// `pause`: the quiet that ends it. Longer in the middle of a word, where a gap between two words is no end.
+    public static func isOver(since: Double, quiet: Double, talking: Bool = false, pause: Double = 140) -> Bool {
+        since >= (talking ? longest : 350) || (since >= 120 && quiet >= pause) || (since >= 40 && quiet >= 300)
     }
+    static let longest = 1200.0
     /// Reads the text while the last moments are still being listened to, so the longer listening costs almost no time.
     private func startHead(_ s: Session) {
         guard settings.model.isCohere, SpeechEngine.supportsStreaming(for: settings.model), !settings.rawAudio, engine.hears.load(ordering: .relaxed), s.sound.count > 0 else { return }
@@ -441,7 +462,7 @@ public final class Dictation: @unchecked Sendable {
     private func tick(_ s: Session) {
         guard session === s else { return }
         let now = nowMs()
-        if let r = s.released { if now - r > (s.isBehind(r) ? 2000 : 500) { close(s) }; return }
+        if let r = s.released { if now - r > (s.isBehind(r) ? 2000 : s.isTalking ? Self.longest + 150 : 500) { close(s) }; return }
         // Some headsets take seconds to open. Closing them just then would mean that they never work.
         if !s.heardAnything, now - (s.openedAt ?? s.pressed + Self.opening) > mic.patience {
             Log.write("microphone: silent, no signal at all for \(mic.patience / 1000) s")
