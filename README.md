@@ -91,9 +91,10 @@ Measured on a MacBook Air M4 with 16 GB. The recordings are my own test mix of p
 | Letting go → text ready, 27 dictations of 3 to 44 seconds played in real time, "Only my voice" on | median **178 ms**, slowest 368 ms (the first one after starting the app) |
 | The same after talking for over a minute | 124–251 ms |
 | The same with loud music on top, 63 dictations | median 292 ms, slowest 636 ms |
+| Since 1.5.3, in loud places, when it isn't sure and reads the sentence again (14 hard dictations, other apps running) | median about 0.6 s instead of 0.3 s, slowest 1.2 s |
 | First words on screen after pressing the key | about 0.5 s |
 | Memory while loaded and dictating, also after talking for over a minute, with "Only my voice" on | 62–119 MB (about 160 MB for a moment right after loading) |
-| In a loud place, while the third voice model is working | up to 262 MB (given back after three dictations in a quiet place) |
+| In a loud place, while the third voice model is working | 260 to 300 MB, up to about 400 MB when it reads a sentence again (given back after three dictations in a quiet place) |
 | For comparison, from their own logs on the same Mac (median) | Wispr Flow 929 ms, Handy 1340 ms |
 
 Pasting comes on top: 10 to 50 ms, depending on the app.
@@ -120,6 +121,11 @@ That's what it's for: your names. All other words stay as good as they were (wor
 | Music a little louder than me (2 dB), 34 dictations: wrong words / held back as unsure | 11.9% / 1 | 11.6% / 0 |
 | Music much louder than me (7 dB), 34 dictations: wrong words / held back as unsure | 19.1% / 4 | 23.8% / 1 |
 
+| Reading unsure sentences again in loud places (since 1.5.3), 142 mixes of 71 quiet dictations of mine with real background noise (the method was worked out on 142 others, only its last detail on both): wrong words | before | after |
+|---|---|---|
+| Voice 3 dB louder than the noise | 16.3% | **14.5%** |
+| Voice 2 dB softer than the noise | 53.0% | **50.1%** |
+
 | "Only my voice", 190 test scenes: my own dictations mixed with public recordings of strangers | |
 |---|---|
 | Me alone, quiet or in café noise up to equally loud: speech lost | 0% |
@@ -144,7 +150,7 @@ Good to know:
 3. **Names.** Wherever a name from your dictionary, or one you use often, could start, the model tries to spell it and its own probabilities decide if it fits the sound. Only a name that fits from start to end is kept.
 4. **Long talks** are cut at pauses, so letting go only reads the last few seconds.
 5. **Voices.** Two small models listen along: one hears who speaks when, the other turns each voice into 256 numbers and compares them with yours. What is surely somebody else is silenced before the speech model reads it.
-6. **Loud places.** When the room itself is loud, a third model ([VoxLock](https://github.com/arbazsiddiqui/voxlock), which I trained further on songs, whispers and laptop microphones) follows your voice while you talk. The speech model hears the original only while you speak, and next to nothing in between. In a quiet place it isn't loaded, and after three quiet dictations its memory is free again.
+6. **Loud places.** When the room itself is loud, a third model ([VoxLock](https://github.com/arbazsiddiqui/voxlock), which I trained further on songs, whispers and laptop microphones) follows your voice while you talk. The speech model hears the original only while you speak, and next to nothing in between. When it isn't sure of what it read, and you aren't nearly drowned, it reads the sentence once more, this time from four versions of the sound at once (the cleaned one, the recording as it is, a little faster and a little slower), and picks the words that all of them make likely together. Where the filter heard nobody for a while, it stays as quiet in all four, so that hardly anything of other people and songs comes back. In a quiet place it isn't loaded, and after three quiet dictations its memory is free again.
 7. **Noise.** Unsure text is held back and stays in the history, and a model that gets stuck repeating itself is stopped.
 8. **Writing rules** for numbers, lists, self-corrections, snippets and spacing. Plain code, then a small model of its own (14 MB, a few milliseconds) that marks every word as "stays", "goes" or "on a list". No chatbot rewriting you (an optional tidy-up by Apple's text model on your Mac is off by default, because it adds a second or two).
 9. **Paste.** Your clipboard is put back afterwards, and if there was no text box, it tells you.

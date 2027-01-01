@@ -1998,8 +1998,13 @@ public actor CoherePipeline {
     /// Synchronous single-window decode for dedicated real-time threads (no actor hop),
     /// returning per-token softmax confidence and checking `aborted` before every step.
     /// `among`: only these languages are heard, and `language` is not looked at.
+    /// `also`: other versions of the same sound, only asked for when the text is less than `sureEnough` on average. Then every piece of it is
+    /// chosen from what all of them make likely together. `unsure`: that is known already, so it is not tried alone first.
     public static func transcribeWindowSync(
         audio: [Float],
+        also: () -> [[Float]] = { [] },
+        sureEnough: Float = 0.95,
+        unsure: Bool = false,
         models: LoadedModels,
         language: CohereAsrConfig.Language? = .english,
         transcriptMode: CohereAsrConfig.TranscriptMode = .clean,
@@ -2031,7 +2036,7 @@ public actor CoherePipeline {
         let encoderSecs = CFAbsoluteTimeGetCurrent() - enc0
         if aborted() { throw CancellationError() }
         let dec0 = CFAbsoluteTimeGetCurrent()
-        func decode(_ prompt: [Int], _ hints: CohereHints?, choosing: ((CohereAsrConfig.Language, CohereAsrConfig.Language?) -> Void)? = nil) throws -> DecodeOutput {
+        func decode(_ prompt: [Int], _ hints: CohereHints?, choosing: ((CohereAsrConfig.Language, CohereAsrConfig.Language?) -> Void)? = nil, with companions: CohereCompanions? = nil) throws -> DecodeOutput {
             try autoreleasepool {
                 try decodeWindow(
                     encoderHidden: encoded.hidden,
@@ -2052,20 +2057,43 @@ public actor CoherePipeline {
                     hints: hints,
                     among: among,
                     choosing: choosing,
+                    companions: companions,
                     aborted: aborted)
             }
         }
-        var decoded: DecodeOutput
+        /// The other versions, ready to be read along.
+        func companions() throws -> CohereCompanions? {
+            let all = try also().compactMap { x -> CohereCompanion? in
+                if aborted() { throw CancellationError() }
+                let out = mel.compute(audio: x), (padded, length) = CohereMelSpectrogram.padOrTruncate(mel: out.mel, validFrames: out.validFrames, fixedFrames: 3_500)
+                guard length > 0 else { return nil }
+                return try? autoreleasepool {
+                    let e = try encodeWindow(paddedMel: padded, featureLength: length, encoder: models.encoder, model: models.model, keepAlignmentInputs: false)
+                    return try CohereCompanion(hidden: e.hidden, validFrames: e.encoderValidFrames, models: models)
+                }
+            }
+            return all.isEmpty ? nil : CohereCompanions(all)
+        }
+        var decoded: DecodeOutput, heard = language, together = false
         if let among, among.languages.count > 1 {
             var close: CohereAsrConfig.Language?
-            decoded = try decode(settings.prompt, hints) { close = $1 }
+            decoded = try decode(settings.prompt, hints) { heard = $0; close = $1 }
             if let close {
                 let other = try decode(try models.model.promptSequence(language: close, mode: transcriptMode), close.writesWithoutSpaces ? nil : hints)
                 func read(_ d: DecodeOutput) -> (String, [Float]) { (convertTokensToText(d.tokens, vocabulary: models.vocabulary), d.confidences) }
-                if CohereLanguages.isBetter(read(other), than: read(decoded)) { decoded = other }
+                if CohereLanguages.isBetter(read(other), than: read(decoded)) { decoded = other; heard = close }
             }
         } else {
-            decoded = try decode(settings.prompt, language?.writesWithoutSpaces == true ? nil : hints)
+            let all = unsure ? try companions() : nil
+            together = all != nil
+            decoded = try decode(settings.prompt, language?.writesWithoutSpaces == true ? nil : hints, with: all)
+        }
+        // Not sure enough: the same again, together with the other versions of the sound. They cost time, and a text that is sure gains nothing.
+        // Nothing that goes wrong with them is an error, the text from before is still a good one. Where the sound alone has no words, there are none.
+        if !together, decoded.confidences.reduce(0, +) < sureEnough * Float(decoded.confidences.count), let all = try companions() {
+            let prompt = try heard.map { try models.model.promptSequence(language: $0, mode: transcriptMode) } ?? settings.prompt
+            do { decoded = try decode(prompt, heard?.writesWithoutSpaces == true ? nil : hints, with: all) }
+            catch { if aborted() { throw CancellationError() } }
         }
         let decoderSecs = CFAbsoluteTimeGetCurrent() - dec0
         let text = convertTokensToText(decoded.tokens, vocabulary: models.vocabulary)
@@ -2210,10 +2238,11 @@ public actor CoherePipeline {
         hints: CohereHints? = nil,
         among: CohereLanguages? = nil,
         choosing: ((CohereAsrConfig.Language, CohereAsrConfig.Language?) -> Void)? = nil,
+        companions: CohereCompanions? = nil,
         aborted: () -> Bool = { false }
     ) throws -> DecodeOutput {
         // `choosing`: the last piece of the prompt, the language, is still open, and this is told which one it became.
-        var prompt = prompt, hints = hints
+        var prompt = prompt, hints = hints, votes = CohereVotes()
         let cacheShape: [NSNumber] = [
             1,
             NSNumber(value: kvHeads),
@@ -2456,14 +2485,21 @@ public actor CoherePipeline {
                     choosing(language, close)
                 }
                 if step < prompt.count - 1 {
+                    companions?.read(currentToken, at: step)
                     // Prompt-feeding step: output logits are discarded and the next input is forced.
                     return (prompt[step + 1], 1)
                 }
                 guard let logits = out.featureValue(for: "logits")?.multiArrayValue else {
                     throw CohereAsrError.decodingFailed("Decoder output missing 'logits'")
                 }
-                if hints != nil { Self.copyLogitsFloat32(logits, into: &hintLogits) }
-                if !needsPenalties && logits.dataType == .float32 {
+                if let companions {
+                    Self.copyLogitsFloat32(logits, into: &logitBuf)
+                    votes.clear(); votes.add(&logitBuf)
+                    companions.read(currentToken, at: step, votes: &votes)
+                    votes.result(&logitBuf)
+                    if hints != nil { hintLogits = logitBuf }
+                } else if hints != nil { Self.copyLogitsFloat32(logits, into: &hintLogits) }
+                if !needsPenalties && companions == nil && logits.dataType == .float32 {
                     // Plain greedy: argmax straight off the output buffer, same
                     // vDSP call (and tie / NaN behaviour) as the penalty path.
                     let count = logits.count
@@ -2473,7 +2509,7 @@ public actor CoherePipeline {
                     let conf = computeConfidences || hints != nil ? Self.softmaxMaxProb(ptr, count: count, maxVal: maxV, scratch: &probScratch) : 1
                     return (idx, conf)
                 }
-                Self.copyLogitsFloat32(logits, into: &logitBuf)
+                if companions == nil { Self.copyLogitsFloat32(logits, into: &logitBuf) }
                 Self.applyRepetitionPenalty(&logitBuf, history: allTokens, penalty: repetitionPenalty)
                 Self.applyNoRepeatNgram(&logitBuf, history: allTokens, n: noRepeatNgram)
                 let (idx, maxV) = logitBuf.withUnsafeBufferPointer { buf -> (Int, Float) in
@@ -2510,6 +2546,7 @@ public actor CoherePipeline {
                     continue
                 case .retry(let to, let token):
                     if let mask = staticSelfMask, to < step { Self.fill(mask, range: (to + 1)..<(step + 1), with: Self.maskedValue) }
+                    companions?.forget(after: to, to: step)
                     allTokens.removeLast(step - to)
                     step = to
                     currentToken = token
@@ -2521,6 +2558,7 @@ public actor CoherePipeline {
                         outputConfidences.append(c)
                     }
                     if let mask = staticSelfMask, to < step { Self.fill(mask, range: (to + 1)..<(step + 1), with: Self.maskedValue) }
+                    companions?.forget(after: to, to: step)
                     allTokens.removeLast(step - to)
                     step = to
                     if token == CohereAsrConfig.SpecialTokens.eosToken {

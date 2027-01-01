@@ -3,7 +3,7 @@
 ## Code in this repository
 
 **FluidAudio** (`Vendor/FluidAudio`), Copyright FluidInference, Apache License 2.0, full text in `Vendor/FluidAudio/LICENSE`.
-Taken from https://github.com/FluidInference/FluidAudio at commit 7e73ea3 and changed: trimmed to what speech recognition needs, `Sources/FluidAudio/Bridge` and `ASR/Cohere/CohereHints.swift` added, and the Cohere decoder in `ASR/Cohere` extended (listening for listed names, a confidence for every piece, stopping early, stopping endless repeats).
+Taken from https://github.com/FluidInference/FluidAudio at commit 7e73ea3 and changed: trimmed to what speech recognition needs, `Sources/FluidAudio/Bridge` and `ASR/Cohere/CohereHints.swift` and `ASR/Cohere/CohereCompanion.swift` added, and the Cohere decoder in `ASR/Cohere` extended (listening for listed names, a confidence for every piece, stopping early, stopping endless repeats, reading several versions of a sound together).
 
 **OpenCC** (`Sources/WhisperUltraKit/ChineseWords.swift`), Copyright Carbo Kuo and contributors, Apache License 2.0 (the same text as in `Vendor/FluidAudio/LICENSE`).
 The dictionaries STPhrases, STCharacters and TWVariants from https://github.com/BYVoid/OpenCC at commit 12286fd, changed with `scripts/make-characters.py`: only the first reading of every word, in the forms used in Taiwan. How common a word is comes from the word counts in https://github.com/fxsjy/jieba (`jieba/dict.txt`), The MIT License (MIT), Copyright (c) 2013 Sun Junyi:

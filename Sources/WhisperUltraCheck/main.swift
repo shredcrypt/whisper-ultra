@@ -630,6 +630,26 @@ case "once":            // once <manifest> <out>: every recording read in one go
     }
     try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: args[3]))
     exit(0)
+case "together":        // together <filtered manifest> <original manifest> <out>: the same recordings, every one read in one go from both
+    func items(_ p: String) throws -> [Item] { try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: p))) }
+    let filtered = try items(args[2]), originals = try items(args[3])
+    guard filtered.count == originals.count else { print("not the same recordings"); exit(1) }
+    let engine = SpeechEngine(), ready = DispatchSemaphore(value: 0)
+    engine.onState = { if $0 == .ready { ready.signal() } }
+    engine.prepare(Settings()); ready.wait()
+    struct Row: Codable { let cond: String, path: String, ref: String, hyp: String, conf: Float, ms: Double, dur: Double }
+    var rows: [Row] = []
+    for (f, o) in zip(filtered, originals) {
+        let a = SoundBuffer(), b = SoundBuffer(); a.append(load(f.path)); b.append(load(o.path))
+        rows.append(try engine.thread.sync {
+            let t = LiveTranscript(recognizer: engine.engineForChecks!, sound: a), s = nowMs(); t.original = b
+            let w = try t.pass(to: a.count, final: true)
+            return Row(cond: f.cond, path: f.path, ref: f.ref, hyp: Polish.text(w), conf: w.isEmpty ? 0 : w.reduce(0) { $0 + $1.confidence } / Float(w.count), ms: nowMs() - s, dur: f.dur)
+        })
+    }
+    try JSONEncoder().encode(rows).write(to: URL(fileURLWithPath: args[4]))
+    print(String(format: "memory %.0f MB", Memory.footprintMB()))
+    exit(0)
 case "own-words":
     // own-words <manifest> <out>: every recording is read without and with the words found in the other recordings of the same person.
     let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
@@ -743,6 +763,32 @@ case "hints":
         let ok = want.isEmpty ? typed(got) == plain : typed(got).contains(want)
         if !ok { bad += 1 }
         print(ok ? "ok     " : "WRONG  ", typed(got), got == plain ? "" : "(without the list: \(plain))", String(format: "%.0f → %.0f ms", a, b))
+    }
+    // In a loud place the filter spoilt a second of it. The recording itself still has that second, and both are read together. Somebody else who
+    // talks there afterwards, and who was left out by the filter, stays out.
+    do {
+        func speak(_ voice: String, _ text: String) throws -> [Float] {
+            let f = dir.appendingPathComponent("b.wav"), p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/say"); p.arguments = ["-v", voice, "-o", f.path, "--data-format=LEI16@16000", text]
+            try p.run(); p.waitUntilExit(); return load(f.path)
+        }
+        let said = "Please send the Pamance invoice to the landlord, and ask the gardener about the yellow flowers."
+        let whole = try speak("Samantha", said), stranger = try speak("Daniel", "My sister bought three green chairs at the market."), from = whole.count * 30 / 100
+        var spoilt = whole; for i in from..<from + 16_000 { spoilt[i] = whole[from + 15_999 - (i - from)] }        // backwards
+        let a = SoundBuffer(), b = SoundBuffer(); a.append(spoilt + stranger.map { $0 * 0.001 }); b.append(whole + stranger)
+        func words(_ t: [LiveTranscript.Word]) -> Set<String> { Set(t.flatMap { $0.text.lowercased().split { !$0.isLetter }.map(String.init) }) }
+        let want = Set(said.lowercased().split { !$0.isLetter }.map(String.init)), theirs: Set = ["sister", "bought", "chairs", "market"]
+        let (alone, preview, owed, both, kept) = try engine.thread.sync {
+            let t = LiveTranscript(recognizer: engine.engineForChecks!, sound: a, hints: hints), one = words(try t.pass(to: a.count, final: true))
+            let u = LiveTranscript(recognizer: engine.engineForChecks!, sound: a, hints: hints); u.original = b
+            let early = words(try u.pass(to: a.count, final: false)), owed = !u.isComplete(at: a.count)
+            return (one, early, owed, words(try u.pass(to: a.count, final: true)), u.readTo == a.count)
+        }
+        let back = !alone.isSuperset(of: want) && both.isSuperset(of: want), out = both.isDisjoint(with: theirs), final = preview == alone && owed && kept
+        for (ok, what) in [(back, "what the filter spoilt comes back from the recording"), (out, "somebody else it left out stays out"), (final, "a preview is not taken for the last reading")] {
+            if !ok { bad += 1 }
+            print(ok ? "ok     " : "WRONG  ", what, ok ? "" : "– alone \(alone.sorted()), together \(both.sorted()), \(owed) \(kept)")
+        }
     }
     print(bad == 0 ? "names: all right" : "names: \(bad) wrong"); try? FileManager.default.removeItem(at: dir); exit(bad == 0 ? 0 : 1)
 case "blank":

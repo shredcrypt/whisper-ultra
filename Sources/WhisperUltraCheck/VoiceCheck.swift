@@ -84,6 +84,12 @@ enum VoiceCheck {
         expect(!VoiceFilter.isTooUnsure(share: -3, sure: 0.70) && VoiceFilter.isTooUnsure(share: -7, sure: 0.73) && !VoiceFilter.isTooUnsure(share: -7, sure: 0.80)
             && VoiceFilter.isTooUnsure(share: -10, sure: 0.73) && VoiceFilter.isTooUnsure(share: -14, sure: 0.86) && !VoiceFilter.isTooUnsure(share: -14, sure: 0.92)
             && VoiceFilter.neededSure(for: -10) > VoiceFilter.neededSure(for: -7) && VoiceFilter.neededSure(for: -14) > VoiceFilter.neededSure(for: -10), "fainter voices in loud rooms smoothly require higher confidence before auto-typing")
+        let tone = (0..<16_000).map { sin(Float($0) * 0.2) }
+        for by in [15.0 / 16, 16.0 / 15] {
+            let y = LiveTranscript.stretched(tone, by: by), off = (100..<y.count - 100).map { abs(y[$0] - sin(Float(Double($0) / by) * 0.2)) }.max()!
+            expect(y.count == Int(16_000 * by) && off < 0.02, by < 1 ? "the same sound, a little faster" : "and a little slower", "\(y.count) \(off)")
+        }
+        expect(LiveTranscript.stretched([], by: 0.9).isEmpty && LiveTranscript.stretched([1], by: 1.1).count == 1, "also when there is hardly any")
         let old = try? JSONDecoder().decode(Settings.self, from: Data("{}".utf8)); expect(old?.onlyMyVoice == true, "it is on by default, also after an update")
     }
 

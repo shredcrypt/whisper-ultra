@@ -517,6 +517,8 @@ public final class Dictation: @unchecked Sendable {
             if s.filtered == nil, let r = engine.recognizer {
                 s.filtered = LiveTranscript(recognizer: r, sound: f.clean, language: s.language, among: s.among, cleanMode: s.cleanMode)
             }
+            // Hardly anything of the owner, which is known at the end: the recording itself would only make a guess about the noise sound surer.
+            s.filtered?.original = f.share < VoiceFilter.verySoft ? nil : s.sound
             s.filtered?.hints = engine.hints(set, screen: screen, own: s.own)
             return s.filtered
         }

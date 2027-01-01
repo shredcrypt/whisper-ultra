@@ -51,6 +51,11 @@ public final class LiveTranscript {
     private let mayChange: Bool                 // somebody may go on in Chinese after an English beginning
     /// Names to listen for. May arrive while the recording runs.
     public var hints: CohereHints?
+    /// In a loud place: the sound as it was recorded, sample by sample the same as `sound`, from which the filter took the noise
+    /// and some of the voice. What is final is read from both together, previews only from `sound`. Cohere only.
+    public var original: SoundBuffer?
+    private var readTogether = false            // the last pass did that
+    private var doubted = false                 // the last preview was so unsure of its newest stretch that the filtered sound alone won't do
 
     public private(set) var words: [Word] = []
     public private(set) var readTo = 0
@@ -87,7 +92,7 @@ public final class LiveTranscript {
         }
         switch recognizer {
         case .cohere(let models, let mel):
-            return try passCohere(to: end, models: models, mel: mel, aborted: aborted)
+            return try passCohere(to: end, final: final, models: models, mel: mel, aborted: aborted)
         case .unified(let mgr):
             return try passUnified(to: end, final: final, manager: mgr, aborted: aborted)
         case .parakeet(let engine):
@@ -97,7 +102,7 @@ public final class LiveTranscript {
 
     // MARK: Cohere 2.0 Nano (pause-aligned frozen stretches with 4 s overlap)
 
-    private func passCohere(to end: Int, models: CoherePipeline.LoadedModels, mel: CohereMelSpectrogram, aborted: () -> Bool) throws -> [Word] {
+    private func passCohere(to end: Int, final: Bool, models: CoherePipeline.LoadedModels, mel: CohereMelSpectrogram, aborted: () -> Bool) throws -> [Word] {
         guard end > 0 else { return words }
         let cohereLang: CohereAsrConfig.Language? = language == "auto" ? nil : CohereAsrConfig.Language(rawValue: language)
         let mode: CohereAsrConfig.TranscriptMode = cleanMode ? .clean : .verbatim
@@ -122,31 +127,13 @@ public final class LiveTranscript {
             } else {
                 var x = sound.copy(range.lowerBound, range.upperBound)
                 if x.isEmpty { continue }
-                Loudness.normalise(&x, gaps: !silent.isEmpty)
-                // Only pad edges that actually start or end right on speech (e.g. cold-mic immediate speech or abrupt key-up),
-                // leaving clips with natural lead-in/tail untouched so Conformer alignment on faint whispers never shifts.
-                let edgeWin = min(1600, x.count / 4)
-                if edgeWin >= 320, x.count < Self.cohereWindowSamples - 3200 {
-                    let clipRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress!, $0.count) }
-                    let headRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress!, edgeWin) }
-                    let tailRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress! + (x.count - edgeWin), edgeWin) }
-                    let padHead = headRMS >= max(clipRMS * 0.25, 0.02) ? min(2560, Self.cohereWindowSamples - x.count) : 0
-                    let padTail = tailRMS >= max(clipRMS * 0.25, 0.02) ? min(2560, Self.cohereWindowSamples - x.count - padHead) : 0
-                    if padHead > 0 || padTail > 0 {
-                        // Gentle 8 ms fade on padded edge prevents a step click into the mel spectrogram.
-                        let fade = min(128, x.count / 4)
-                        if padHead > 0 { for i in 0..<fade { x[i] *= Float(i) / Float(fade) } }
-                        if padTail > 0 { for i in 0..<fade { x[x.count - 1 - i] *= Float(i) / Float(fade) } }
-                        var padded = [Float](repeating: 0, count: padHead + x.count + padTail)
-                        padded.replaceSubrange(padHead..<(padHead + x.count), with: x)
-                        x = padded
-                    }
-                }
+                Self.level(&x, gaps: !silent.isEmpty)
                 let res = try CoherePipeline.transcribeWindowSync(
-                    audio: x, models: models, language: cohereLang, transcriptMode: mode,
+                    audio: x, also: { final || isCompleted ? self.originals(range) : [] }, unsure: final && !isCompleted && doubted, models: models, language: cohereLang, transcriptMode: mode,
                     mel: mel, computeConfidences: true, hints: hints, among: languages(models), aborted: aborted)
                 winTokens = res.tokenIds
                 winConfs = res.confidences
+                if !final, !isCompleted { doubted = winConfs.reduce(0, +) < 0.94 * Float(winConfs.count) }
                 if isCompleted { cohereFrozen[range] = (winTokens, winConfs, silent) }
             }
             if spaceless == nil ? isCompleted : mayChange && spaceless == false && ranges.count > 1 {
@@ -184,10 +171,72 @@ public final class LiveTranscript {
         let raw = spaceless == true ? Self.joinSpaceless(pieces)
             : Self.joinSpaceless(CoherePipeline.detokenizeWords(mergedTokens, confidences: mergedConfs, vocabulary: models.vocabulary))
         words = Self.placeWordsOnTimeline(language == "zh" || language == "auto" ? Chinese.written(raw, traditional: traditional) : raw, audioEnd: end, sound: sound)
-        readTo = end
+        readTo = end; readTogether = final
         passes += 1
         trace?(String(format: "cohere 0–%.1f (%d win): ", Double(end) / Double(Self.rate), ranges.count) + words.map(\.text).joined(separator: " "))
         return words
+    }
+
+    /// The original sound as it is, a little faster and a little slower. The model stumbles over other words in each of them, so with the
+    /// filtered one that makes four that correct each other.
+    /// Only asked for where that one alone is not sure.
+    private func originals(_ range: Range<Int>) -> [[Float]] {
+        guard var x = original?.copy(range.lowerBound, range.upperBound, whole: true), x.count >= 1600 else { return [] }
+        Self.hush(&x, as: sound.copy(range.lowerBound, range.upperBound))
+        return [x, Self.stretched(x, by: 15.0 / 16), Self.stretched(x, by: 16.0 / 15)].map { var y = Array($0.prefix(Self.cohereWindowSamples)); Self.level(&y); return y }
+    }
+    /// Wherever the filter heard nobody, only what it left is there: that's where somebody else talks or sings. But not right next to the voice,
+    /// whose first and last sounds the filter may have taken.
+    public static func hush(_ x: inout [Float], as filtered: [Float]) {
+        let closed = zip(Loudness.steps(x), Loudness.steps(filtered)).map { $1 < 0.25 * $0 }
+        var i = 0
+        while let from = closed[i...].firstIndex(of: true) {
+            i = closed[from...].firstIndex(of: false) ?? closed.count
+            let a = from == 0 ? 0 : from + beside, b = i == closed.count ? i : i - beside
+            if a < b { x.replaceSubrange(a * 320..<b * 320, with: filtered[a * 320..<b * 320]) }
+        }
+    }
+    static let beside = 10      // 0.2 s
+    /// The same sound a little faster (`by` below 1) or slower, like a tape: every sample is worked out from the 16 around its place.
+    public static func stretched(_ x: [Float], by: Double) -> [Float] {
+        let half = 8, fine = 256, cut = min(1, by), last = x.count - 1
+        // How much a sample counts at this distance: a sinc with soft ends, lower when samples move closer together.
+        let weights = (0...half * fine).map { i -> Float in
+            let d = Double(i) / Double(fine), a = .pi * d * cut
+            return Float((i == 0 ? 1 : sin(a) / a) * (0.5 + 0.5 * cos(.pi * d / Double(half))) * cut)
+        }
+        return x.withUnsafeBufferPointer { x in weights.withUnsafeBufferPointer { w in
+            (0..<Int(Double(x.count) * by)).map { i in
+                let at = Double(i) / by, k = Int(at)
+                var sum: Float = 0, j = max(0, k - half + 1)
+                while j <= min(last, k + half) { sum += x[j] * w[Int(abs(at - Double(j)) * Double(fine) + 0.5)]; j += 1 }
+                return sum
+            }
+        } }
+    }
+
+    /// The loudness the model likes, with a little silence where the sound begins or ends in the middle of speech.
+    private static func level(_ x: inout [Float], gaps: Bool = false) {
+        Loudness.normalise(&x, gaps: gaps)
+        // Only pad edges that actually start or end right on speech (e.g. cold-mic immediate speech or abrupt key-up),
+        // leaving clips with natural lead-in/tail untouched so Conformer alignment on faint whispers never shifts.
+        let edgeWin = min(1600, x.count / 4)
+        if edgeWin >= 320, x.count < cohereWindowSamples - 3200 {
+            let clipRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress!, $0.count) }
+            let headRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress!, edgeWin) }
+            let tailRMS = x.withUnsafeBufferPointer { Loudness.rms($0.baseAddress! + (x.count - edgeWin), edgeWin) }
+            let padHead = headRMS >= max(clipRMS * 0.25, 0.02) ? min(2560, cohereWindowSamples - x.count) : 0
+            let padTail = tailRMS >= max(clipRMS * 0.25, 0.02) ? min(2560, cohereWindowSamples - x.count - padHead) : 0
+            if padHead > 0 || padTail > 0 {
+                // Gentle 8 ms fade on padded edge prevents a step click into the mel spectrogram.
+                let fade = min(128, x.count / 4)
+                if padHead > 0 { for i in 0..<fade { x[i] *= Float(i) / Float(fade) } }
+                if padTail > 0 { for i in 0..<fade { x[x.count - 1 - i] *= Float(i) / Float(fade) } }
+                var padded = [Float](repeating: 0, count: padHead + x.count + padTail)
+                padded.replaceSubrange(padHead..<(padHead + x.count), with: x)
+                x = padded
+            }
+        }
     }
 
     /// Made once for every choice of languages. Speech thread only.
@@ -460,12 +509,14 @@ public final class LiveTranscript {
     }
 
     /// The last pass read exactly this much, and left out the same people.
-    func isRead(to end: Int) -> Bool { readTo == end && sound.muted == muted }
+    func isRead(to end: Int) -> Bool { readTo == end && sound.muted == muted && !owesOriginal }
+    /// Only a preview so far, without the original sound.
+    private var owesOriginal: Bool { if case .cohere = recognizer { return original != nil && !readTogether }; return false }
     /// True when the last pass already holds every word: the last word ended a while before that pass, and everything
     /// since then is far quieter than the voice. In a loud place this is never true, and one more pass is made.
     /// For Cohere (synthetic timeline), only reuse when <= 100 ms of new audio arrived since the last preview pass.
     public func isComplete(at end: Int) -> Bool {
-        guard passes > 0, sound.muted == muted, let last = words.last, readTo <= end, end - readTo < 2 * Self.rate else { return false }
+        guard passes > 0, sound.muted == muted, !owesOriginal, let last = words.last, readTo <= end, end - readTo < 2 * Self.rate else { return false }
         if case .cohere = recognizer, end - readTo > 1600 { return false }
         guard Double(readTo) / Double(Self.rate) - last.end > 0.35 else { return false }
         let voice = Loudness.steps(sound.copy(Int(words[max(0, words.count - 12)].start * Double(Self.rate)), Int(last.end * Double(Self.rate)) + 1600)).sorted()
