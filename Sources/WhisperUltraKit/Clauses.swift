@@ -9,6 +9,10 @@ extension Stays {
     private static let modals = set("can can't could couldn't will won't would wouldn't should shouldn't must mustn't may might do don't did didn't")
     private static let states = set("is are was were has have need needs want had will would can can't could won't isn't aren't wasn't suits works looks sounds fits needs says stays comes goes gets seems means")
     private static let telling = set("think thinks thought know knows knew say says said hope guess believe heard told mean means sure if that because when while")
+    private static let goodbyes: [String: Set<String>] = {
+        let you = set("you ya"), when = set("soon later tomorrow tonight then")
+        return ["see": you.union(when), "call": you, "text": you, "catch": you, "love": you, "miss": you, "thank": you, "talk": when, "speak": when, "chat": when, "have": set("fun a"), "take": ["care"], "good": set("luck night")]
+    }()
     private static let named = set("called named based used marked signed labelled labeled dated")
 
     static func clauses(_ words: [Word], _ b: [String], pauses: [Character?], ends: [Bool]) -> [ClosedRange<Int>] {
@@ -35,6 +39,8 @@ extension Stays {
                 // Someone or something, and what it did, with nothing of it said before.
                 if !mean || Polish.isNumber(first), pause(e - 1) == "," || b[i] != "no", !telling, said.contains(where: verb), !people.contains(first), !verb(first), let v = (e + 1..<max(e + 1, min(r + 1, e + 4))).first(where: { verb(b[$0]) }), !said.contains(b[v]), !owners.contains(b[v - 1]), !(["and", "that", "think"].contains(at(i - 2)) && words[i - 1].text.first?.isUppercase == true && words[e].text.first?.isUppercase == true), !b[e..<v].contains(where: { Tidy.places.contains($0) || ["that", "who", "which", "not", "one", "ones", "and", "to"].contains($0) || modals.contains($0) }),
                    v < r || ["won", "left", "died", "moved", "changed"].contains(b[v]), !["sorry", "wait"].contains(b[i]) || full(first) || owners.contains(first) { hold(s, v) }
+                // "I'm running late, sorry, see you at six.", "I missed your call, sorry, speak soon.", but "I'll call you, sorry, text you tonight."
+                if b[i] == "sorry", goodbyes[first]?.contains(at(e + 1)) == true, pause(e) == nil, !said.contains(at(e + 1)), !said.contains(first) { hold(s, e + 1) }
                 // "He isn't Tom, sorry, Tom left an hour ago.", "They voted for Ann, actually, Ann won easily."
                 if first == at(i - 1), full(first), verb(at(e + 1)) || at(e + 1) == "left", r > e { hold(s, e + 1) }
                 // "wait, one second", "wait, second thoughts"

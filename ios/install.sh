@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Puts Whisper Ultra on your own iPhone, with this Mac's speech model and settings.
 #   ios/install.sh           builds, installs, copies the model and the settings
+#   ios/install.sh later     the scheduled renewal installs this version as soon as the iPhone is near and the Mac unlocked
 #   ios/install.sh renew     does nothing unless the app is about to expire and the iPhone is near. Only sends a new profile and the settings, the app stays as it is
 # Needs Xcode signed in to an Apple account (Xcode > Settings > Apple Accounts). A free account is enough; its apps run for 7 days at a time.
 # The first time, open WhisperUltraPhone.xcodeproj and look at Signing & Capabilities of the app and of the keyboard: only that registers the app group.
@@ -14,11 +15,14 @@ say() { echo "$(date '+%F %T') $*" }
 # On a schedule nobody reads the log, so before the app stops working the reason is shown on the Mac. At most every 6 hours.
 fail() {
   say "$1"
-  [[ $MODE == renew ]] && (( $(left) < 36 * 3600 )) && [[ -z $(find $OUT/warned -mmin -360 2>/dev/null) ]] || return 0
+  [[ $MODE == (renew|update) ]] && (( $(left) < 36 * 3600 )) && [[ -z $(find $OUT/warned -mmin -360 2>/dev/null) ]] || return 0
   touch $OUT/warned; local h=$(( $(left) / 3600 ))
   osascript -e 'on run a' -e 'display notification (item 2 of a) with title (item 1 of a) sound name "default"' -e 'end run' \
     "$( (( h > 0 )) && echo "Whisper Ultra on your iPhone stops in $h h" || echo "Whisper Ultra on your iPhone needs renewing" )" "$2" || true
 }
+[[ $MODE == later ]] && { touch $OUT/update; say "installs as soon as the iPhone is near"; exit 0 }
+locked() { [[ $(ioreg -n Root -d1) == *'"CGSSessionScreenIsLocked"=Yes'* ]] }
+if [[ $MODE == renew && -f $OUT/update ]] && ! locked; then MODE=update; fi
 trap 'fail "failed at line $LINENO" "The renewal did not work. Run ios/install.sh to see why."' ZERR
 
 # When the app that was installed last stops working, in seconds from now.
@@ -38,7 +42,7 @@ for d in json.load(open(sys.argv[1]))['result']['devices']:
     if h.get('platform')=='iOS' and h.get('reality')=='physical' and c.get('pairingState')=='paired' and c.get('tunnelState')!='unavailable' and want in (None,h['udid']): print(h['udid']); break
 P
 )
-[[ -n $ID ]] || { fail "no iPhone in reach" "Put the iPhone near this Mac and unlock it, or connect the cable. It renews by itself."; [[ $MODE == renew ]] && exit 0; exit 2 }
+[[ -n $ID ]] || { fail "no iPhone in reach" "Put the iPhone near this Mac and unlock it, or connect the cable. It renews by itself."; [[ $MODE == (renew|update) ]] && exit 0; exit 2 }
 
 TEAM=${WHISPER_ULTRA_TEAM:-$(security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject -nameopt multiline | sed -n 's/ *organizationalUnitName *= *//p' | head -1)}
 # A new profile gives new days; Xcode keeps an old one until it has run out.
@@ -49,7 +53,7 @@ command -v xcodegen > /dev/null || { fail "xcodegen is missing: brew install xco
 build() {   # build <project> <folder for the result>
   xcodebuild -project $1.xcodeproj -scheme ${1:t} -configuration Release -destination "id=$ID" -derivedDataPath $2 COMPILER_INDEX_STORE_ENABLE=NO \
     WHISPER_ULTRA_TEAM=$TEAM -allowProvisioningUpdates -allowProvisioningDeviceRegistration build > $OUT/build.log 2>&1 && return 0
-  if [[ $(ioreg -n Root -d1) == *'"CGSSessionScreenIsLocked"=Yes'* ]] && grep "No Accounts" $OUT/build.log > /dev/null; then
+  if locked && grep "No Accounts" $OUT/build.log > /dev/null; then
     fail "the Mac is locked, and Xcode cannot read the Apple account then" "Unlock this Mac with the iPhone near. It renews by itself."
     [[ $MODE == renew ]] && exit 0; exit 6
   fi
@@ -90,13 +94,14 @@ xcodegen generate -q
 build WhisperUltraPhone $OUT
 say "installing"
 xcrun devicectl device install app -q --device $ID $BUILT || { fail "the iPhone did not take the app" "Unlock the iPhone and keep it near this Mac. It renews by itself."; exit 5 }
+rm -f $OUT/update
 signer $BUILT > $OUT/signer
 works $BUILT/embedded.mobileprovision
 rm -rf "${OUT:?}/Build"          # half a gigabyte, and quickly built again
 
 settings
 M="$HOME/Library/Application Support/FluidAudio/Models/cohere-transcribe-2.0-nano"
-if [[ $MODE != renew && -d $M ]]; then
+if [[ -z $MODE && -d $M ]]; then
   # Half a model looks like a whole one. So the iPhone is told before and after, and downloads it when the second word never came.
   mark() { echo $1 > $OUT/copied; copy $OUT/copied "Library/Application Support/FluidAudio/Models/copied" }
   mark no && copy $M "Library/Application Support/FluidAudio/Models/cohere-transcribe-2.0-nano" && mark yes && say "speech model copied" || say "speech model not copied, the app downloads it"
